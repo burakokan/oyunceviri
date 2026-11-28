@@ -121,6 +121,7 @@ class GuidePage(QWidget):
             ("PS5'i bağla", self._ps5, readiness.ps5),
             ("TV uygulaması", self._tv, readiness.tv),
             ("Altyazı alanı", self._region, readiness.region),
+            ("Telefon, mesaj, harita", self._extras, None),
             ("Oynarken kol", self._controller, None),
             ("Hazırsın", self._ready, None),
         ]
@@ -196,6 +197,39 @@ class GuidePage(QWidget):
         box.addWidget(_text(f"<span style='color:{theme.MUTED}'>Seçtikten sonra soldaki menüden "
                             f"<b>Başlarken</b>'e dönüp devam et. Çoğu oyunda altyazı aynı yerde çıkar; her oyun "
                             f"için yeniden seçmek gerekmez.</span>"))
+
+    def _extras(self, box):
+        box.addWidget(_text(
+            "Konuşma altyazısının dışındaki yazılar da çevrilir. Hepsinin ayarı <b>Altyazı Alanı</b> sayfasında, "
+            "üstteki düğmelerle seçilir; her birinin Türkçesinin TV'de <b>nerede ve nasıl</b> görüneceğini sen "
+            "seçersin (yazının kendi yerinde, yanında, ekranın altında ya da <b>altyazı gibi</b>: konuşma "
+            "altyazısının yerinde, TV Görünümü'ndeki altyazı ayarlarıyla)."))
+        box.addWidget(_steps([
+            "<b>GTA 6 telefonu</b> (\"GTA 6 telefon ve harita\"): alan seçilmez, telefonu eline alınca program "
+            "kendisi bulur. Varsayılan: her mesajın Türkçesi telefonun üstünde, kendi balonunda, oyundaki gibi. "
+            "İstersen altyazı gibi ya da telefonun yanında (eski görünüm) gösterilir.",
+            "<b>Harita kartları</b> (aynı yerde): haritada bir yerin üstüne gelince çıkan kartın açıklaması ve "
+            "etiketleri kartın kendi yerinde Türkçe olur; yerin adı aynı kalır. İstersen altyazı gibi ya da "
+            "kapalı.",
+            "<b>Mesaj bildirimi</b>: oyunda mesaj gelince köşede (GTA 6'da sağ altta) çıkan kart. Bir kez "
+            "kartın yerini fareyle seç; sonra Türkçesi kartın üstünde, yanında, ekranın altında ya da altyazı "
+            "gibi gösterilir; yazı boyutu, renk ve kutu ayarları da orada.",
+            "<b>Görev hedefi</b> ve <b>görev / ipucu kutusu</b>: yerini bir kez seç, gerisi aynı.",
+        ]))
+        row = QHBoxLayout()
+        go = icon_button(theme.Icon.CROP, "Ayarları aç")
+        go.clicked.connect(self._open_extras)
+        row.addWidget(go)
+        row.addStretch(1)
+        box.addLayout(row)
+        box.addWidget(_text(f"<span style='color:{theme.MUTED}'>Bunlar isteğe bağlı; yalnız konuşma altyazısıyla "
+                            f"de oynayabilirsin.</span>"))
+
+    def _open_extras(self):
+        self.win.go("RegionPage")
+        for page in self.win.pages:
+            if type(page).__name__ == "RegionPage":
+                page.select_area("gta_phone")
 
     def _controller(self, box):
         box.addWidget(_text(

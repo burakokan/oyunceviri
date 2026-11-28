@@ -43,7 +43,7 @@ KINDS = {
                         "short Turkish instructions to one player (\"sen\" form: \"bas\", \"tut\"). Keep button and "
                         "place names.",
              "paragraph": True},
-    "phone": {"label": "Telefon mesajları",
+    "phone": {"label": "Mesaj bildirimi",
               "context": "Text messages on a character's phone in a video game, written informally between friends. "
                          "Natural spoken Turkish (\"sen\"), slang and swearing as strong as the English. Keep names.",
               "paragraph": False},
@@ -82,7 +82,8 @@ LOOK = {"place": "cover", "offset": 8, "align": "left", "size": 100, "fg": "#FFF
 # after a scroll the stream's picture is still soft: misread letters).
 PHONE_EVERY = 0.3
 PHONE_EVERY_ON = 0.15   # s: while the Turkish is painted on the phone, it follows the phone this often
-PHONE_FOLLOW = 0.006    # share of the picture's height: the painted phone is moved when the phone moved this much
+PHONE_FOLLOW = 0.01     # share of the picture's height: the painted phone is moved when the phone moved this much
+PHONE_SCROLL = 12.0     # the screen's picture changed this much (a scroll, another chat): the painted phone goes off
 PHONE_CLOSE = 1.8
 PHONE_SETTLE = 0.6
 PHONE_SAME = 88         # % alike: a new reading of what is shown (letters read a little differently) changes nothing
@@ -99,6 +100,8 @@ MAP_SETTLE = 0.35
 MAP_CONTEXT = ("A place's card on the map of a video game: a shop, a garage, a club or a mission, what it is and offers. "
                "Natural, short Turkish, like the game's own Turkish edition would write it. Keep names as they are.")
 TAG_CONTEXT = "A category label on a map card in a video game, one or two words (like STYLE, FOOD, SOUVENIR)."
+# a message notification's sender: one to four capitalised words ("Lucia", "Scooter Bros", "Moses Watkins, Jason")
+_NAME_LINE = re.compile(r"^(?:[A-Z][\w'.,&$-]*|&)(?: (?:[A-Z0-9][\w'.,&$-]*|&)){0,3}$")
 _GTA6 = re.compile(r"grand theft auto vi\b|\bgta\s*(6|vi)\b", re.I)
 
 
@@ -535,6 +538,7 @@ class RegionTranslator:
         self._phone = self._phone_state()
         self._phone_box = None
         self._phone_reader = None
+        self._lined = deque(maxlen=300)     # phone messages already shown as subtitle lines
         threading.Thread(target=self._loop, daemon=True).start()
         threading.Thread(target=self._translate_loop, daemon=True).start()
         threading.Thread(target=self._phone_loop, daemon=True).start()
@@ -566,6 +570,14 @@ class RegionTranslator:
                   "phone": "Lucia: Neredesin? Herkes seni bekliyor.\nJason: Geliyorum, 5 dakika.",
                   "objective": "Bankaya git."}[kind]
         icons = {"1": _sample_icon("L3", True), "2": _sample_icon("L2", False)} if kind == "hint" else {}
+        if self.area(kind).get("place") == "subtitle":
+            if self.engine is not None:
+                if kind == "phone":
+                    speaker, text = "Lucia", "Neredesin? Herkes seni bekliyor."
+                else:
+                    speaker, text = "", sample
+                self.engine.show_extra(speaker, "", text.replace("⟦1⟧", "L3").replace("⟦2⟧", "L2"), "Örnek")
+            return
         box = self._box(kind, rect, {"hint": 3, "phone": 2}.get(kind, 1), sample, icons, w, h)
         self.server.send({"type": "regions", "boxes": [box]})
 
@@ -725,6 +737,8 @@ class RegionTranslator:
         else:
             self.last[kind] = {"en": english, "tr": a.tr, "via": "önbellek"}
             self.on_status(kind, "Okundu (önbellekten)")
+            if self.area(kind).get("place") == "subtitle":
+                self._area_line(kind, english, a.tr)
             self._send()
 
     def _hide(self, kind):
@@ -823,8 +837,10 @@ class RegionTranslator:
         sig = phone.signature(screen)
         if phone.changed(sig, st["sig"]):
             st["changed_at"] = now          # scrolling / a new message: read when it stops
-            if on and self._phone_box is not None and self._phone_box.get("boxes"):
-                # the painted messages would stand in the wrong places: off until the screen is read again
+            if (on and self._phone_box is not None and self._phone_box.get("boxes")
+                    and phone.changed(sig, st["sig"], PHONE_SCROLL)):
+                # a scroll: the painted messages would stand in the wrong places, off until the screen is read again
+                # (the hand moving it or the light changing a little leaves them)
                 self._phone_show(dict(self._phone_box, boxes=[]))
         st["sig"] = sig
         settled = now - st["changed_at"] >= PHONE_SETTLE
@@ -883,8 +899,29 @@ class RegionTranslator:
             st["layer"], st["patches"] = phone.cover_layer(screen, messages, turkish)
             st["drawn"] = corners
             view["layer"] = st["layer"]
+        elif self.phone_look().get("place") == "subtitle":
+            self._phone_lines(title, messages, turkish)
         self.on_status("gta_phone", f"Çevrildi · {self.last['gta_phone']['via']}")
         self._phone_show(self._phone_panel(corners if on else st["corners"], view))
+
+    def _phone_lines(self, title, messages, turkish):
+        """The phone's messages as subtitle lines (place "subtitle"): the new ones, the last three at most (a chat
+        opened shows its newest messages, not all of it)."""
+        new = []
+        for m in messages:
+            if not any(fuzz.ratio(normalize(m["text"]), normalize(old)) >= PHONE_SAME for old in self._lined):
+                new.append(m)
+            self._lined.append(m["text"])
+        if self.engine is None:
+            return
+        for m in new[-3:]:
+            if m.get("note"):
+                speaker = ""
+            elif m.get("sender"):
+                speaker = m["sender"]
+            else:
+                speaker = "Sen" if m["mine"] else (title or "")
+            self.engine.show_extra(speaker, m["text"], (turkish.get(m["text"]) or m["text"]).strip(), "Telefon")
 
     def _phone_show(self, view):
         """What the TV shows for the phone now (None: nothing)."""
@@ -893,9 +930,14 @@ class RegionTranslator:
         self._send()
 
     def _phone_follow(self, corners, frame_h):
-        """The Turkish painted on the phone follows the phone (the hand moves it) and comes back after a lost look."""
+        """The Turkish painted on the phone follows the phone (the hand moves it) and comes back after a lost look.
+        The phone's corners as the middle of the last three looks: one look a few pixels off does not shake it."""
         st = self._phone
         view = self._phone_box
+        recent = st.setdefault("recent", [])
+        recent.append(corners)
+        del recent[:-3]
+        corners = np.median(np.stack(recent), axis=0).astype(np.float32)
         if view is None or view.get("layer") is None:
             return
         moved = st["drawn"] is None or float(np.abs(corners - st["drawn"]).max()) > PHONE_FOLLOW * frame_h
@@ -924,6 +966,8 @@ class RegionTranslator:
         w, h = self._size
         look = self.phone_look()
         place = look.get("place", "on")
+        if place == "subtitle":
+            return dict(view, boxes=[])     # the messages went to the subtitles
         if place == "on":
             got = paint.warp(view["layer"], corners, w, h) if view.get("layer") is not None else None
             return dict(view, boxes=[paint.tv_box("gta_phone", *got, w, h)] if got else [])
@@ -966,11 +1010,15 @@ class RegionTranslator:
 
     @staticmethod
     def _map_state():
-        return {"open": False, "misses": 0, "sig": None, "changed_at": 0.0, "read_sig": None}
+        return {"open": False, "misses": 0, "sig": None, "changed_at": 0.0, "read_sig": None, "hints": {}}
+
+    def map_look(self):
+        """The map cards' settings: enabled, place "card" (on the card) | "subtitle" (as a subtitle line)."""
+        return {"enabled": True, "place": "card", **(self.cfg.get("regions", {}).get("gta_map") or {})}
 
     def map_active(self):
         """On (cfg regions.gta_map), and the game is GTA 6 (or not known yet)."""
-        if not (self.cfg.get("regions", {}).get("gta_map") or {}).get("enabled", True):
+        if not self.map_look().get("enabled", True):
             return False
         title = self.engine.game_title(self.cfg) if self.engine else ""
         return not title or bool(_GTA6.search(title))
@@ -994,12 +1042,12 @@ class RegionTranslator:
         st = self._map
         now = time.monotonic()
         opened = False
-        if gamemap.pink_tab(frame) is not None:
+        if gamemap.pink_tab(frame) is not None or gamemap.hints_maybe(frame):
             if reader is None:
                 if self._map_reader is None:
                     self._map_reader = gamemap.MapReader()     # ~1 s, the first time a pink tab is seen
                 reader = self._map_reader
-            opened = gamemap.is_map(reader, frame)
+            opened = gamemap.is_map(reader, frame, st.setdefault("hints", {}))
         if not opened:
             st["misses"] += 1
             if st["open"] and st["misses"] >= 2:
@@ -1036,18 +1084,29 @@ class RegionTranslator:
             if now_frame is not None and gamemap.changed(gamemap.signature(now_frame), sig):
                 st["read_sig"] = None
                 return
-        got = gamemap.paint_card(frame, card, turkish)
-        if got is None:
-            return
         w, h = frame.shape[1], frame.shape[0]
         english = "\n".join(b["text"] for b in card["blocks"])
         text = "\n".join(turkish[b["text"]] for b in card["blocks"])
         self.last["gta_map"] = {"en": english, "tr": text, "via": " + ".join(sorted(via)) or "önbellek"}
         self.on_status("gta_map", f"Çevrildi · {self.last['gta_map']['via']}")
+        if self.map_look().get("place") == "subtitle":
+            # as a subtitle line: the place's name as the speaker, its description (and the lines over it)
+            if english != st.get("lined") and self.engine is not None:
+                st["lined"] = english
+                said = sorted((b for b in card["blocks"] if b["kind"] != "tag"), key=lambda b: b["rows"][0][1])
+                self.engine.show_extra(card.get("title_text") or "", " ".join(b["text"] for b in said),
+                                       " ".join(turkish[b["text"]] for b in said), "Harita")
+            return
+        got = gamemap.paint_card(frame, card, turkish)
+        if got is None:
+            return
         self._map_show({"en": english, "tr": text, "boxes": [paint.tv_box("gta_map", *got, w, h)]})
 
     def _translate_map(self, english, tag=False):
-        """A map card's text: a pack, DeepL, the local model."""
+        """A map card's text: the game's usual labels, a pack, DeepL, the local model."""
+        known = gamemap.label(english)
+        if known:
+            return known, "sözlük"
         if self.engine is not None and not tag:
             hit = self.engine.pack_hit(english, self.cfg)
             if hit:
@@ -1098,7 +1157,12 @@ class RegionTranslator:
         """-> (turkish with ⟦n⟧ tokens, which translator)."""
         blocks = english.split("\n")
         out, via = [], set()
-        for block in blocks:
+        for i, block in enumerate(blocks):
+            # a message notification's sender ("Lucia", "Scooter Bros") and its "→ Jason" line stay as they are
+            if kind == "phone" and ((i == 0 and len(blocks) > 1 and _NAME_LINE.match(block.strip()))
+                                    or block.lstrip().startswith(("→", "->"))):
+                out.append(block)
+                continue
             tr, used = self._translate_block(kind, block)
             out.append(tr)
             via.add(used)
@@ -1145,7 +1209,27 @@ class RegionTranslator:
                 if a.english == english:
                     a.tr = tr
             self.on_status(kind, f"Çevrildi · {via}")
+            if self.area(kind).get("place") == "subtitle":
+                self._area_line(kind, english, tr)
             self._send()
+
+    def _area_line(self, kind, english, tr):
+        """An area's text shown as a subtitle line (place "subtitle"): a message notification's first line (the
+        sender: "Lucia") as the speaker's name; button icons as their names ("L3")."""
+        if self.engine is None:
+            return
+        labels = {m.group(1): m.group(2) for m in re.finditer(r"⟦(\d+)\|([^⟧]*)⟧", english)}
+        en_plain = re.sub(r"⟦\d+\|([^⟧]*)⟧", r"\1", english)
+        tr_plain = re.sub(r"⟦(\d+)⟧", lambda m: labels.get(m.group(1), ""), tr)
+        en_lines = [x for x in en_plain.split("\n") if x.strip() and not x.lstrip().startswith(("→", "->"))]
+        tr_lines = [x for x in tr_plain.split("\n") if x.strip() and not x.lstrip().startswith(("→", "->"))]
+        speaker = ""
+        first = en_lines[0].strip() if en_lines else ""
+        if (kind == "phone" and len(en_lines) >= 2 and len(tr_lines) == len(en_lines) and len(first.split()) <= 4
+                and first[:1].isupper() and not first.endswith((".", "?", "!", ","))):
+            speaker, en_lines, tr_lines = first, en_lines[1:], tr_lines[1:]
+        self.engine.show_extra(speaker, " ".join(x.strip() for x in en_lines), " ".join(x.strip() for x in tr_lines),
+                               KINDS[kind]["label"])
 
     # ---- TV ----
 
@@ -1204,7 +1288,7 @@ class RegionTranslator:
         map_view = None
         with self._lock:
             for kind, a in self._areas.items():
-                if a.english and a.tr and a.rect:
+                if a.english and a.tr and a.rect and self.area(kind).get("place") != "subtitle":
                     pitch = statistics.median(a.pitches) if a.pitches else None
                     boxes.append(self._box(kind, a.rect, a.rows, a.tr, a.icons, w, h, pitch))
             phone_tr = self._phone_box["tr"] if self._phone_box is not None else ""

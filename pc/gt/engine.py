@@ -1177,3 +1177,18 @@ class Engine:
         self.on_line(info)
         if self.log:
             self.log.line({**info, "ocr": line["ocr"]}, line["crop"])
+
+    def show_extra(self, speaker, english, turkish, source="Ekran"):
+        """A text from another reader (a phone message, a message notification, a map card) shown on the TV as a
+        subtitle line, in the subtitle's look (with the person's name colour), and in the history."""
+        self._extra_id = getattr(self, "_extra_id", 10_000_000) + 1
+        msg = {"type": "line", "id": self._extra_id, "speaker": speaker or "", "en": english, "tr": turkish,
+               "partial": False, "update": False}
+        color = self.colors.pick(speaker, None, False) if speaker else None
+        if color:
+            msg["color"] = color
+        self.server.send(msg)
+        self.on_line({"id": self._extra_id, "time": time.strftime("%H:%M:%S"), "speaker": speaker, "en": english,
+                      "tr": turkish, "ocr_ms": 0.0, "tr_ms": 0.0, "pc_ms": 0.0, "held_ms": 0.0, "joined": False,
+                      "partial": False, "hint": False, "replaced": False, "replaces": None, "color": color,
+                      "wait_ms": 0, "source": source, "candidates": None})

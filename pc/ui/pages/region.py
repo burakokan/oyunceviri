@@ -26,9 +26,9 @@ from .tv_look import ColorButton
 PREVIEW_WIDTH = 1280
 # The areas that can be chosen here: subtitles (read line by line) and the extra areas (translated as one box).
 AREAS = [("subtitle", "Altyazı"), ("objective", "Görev hedefi"), ("hint", "Görev / ipucu kutusu"),
-         ("phone", "Telefon mesajları"), ("gta_phone", "GTA 6 telefonu")]
-LABELS = {"subtitle": "Altyazı alanı", "objective": "Görev hedefi", "hint": "Görev kutusu", "phone": "Telefon",
-          "gta_phone": "GTA 6 telefonu"}
+         ("phone", "Mesaj bildirimi"), ("gta_phone", "GTA 6 telefon ve harita")]
+LABELS = {"subtitle": "Altyazı alanı", "objective": "Görev hedefi", "hint": "Görev kutusu", "phone": "Mesaj bildirimi",
+          "gta_phone": "GTA 6 telefon ve harita"}
 PICK_HINTS = {
     "subtitle": "Oyunda bir altyazı ekrandayken görüntünün üstünde fareyle sürükle. İki satırlık altyazılara yer "
                 "bırak, mermi sayısı gibi HUD yazılarını mümkünse dışarıda bırak. Seçim anında kaydedilir.",
@@ -38,10 +38,12 @@ PICK_HINTS = {
     "hint": "Oyunda bir görev / ipucu kutusu (\"Press L3 to swim faster…\") ekrandayken kutunun çıktığı yeri "
             "fareyle sürükle; kutu uzayabileceği için biraz geniş seç. Kutudaki bütün satırlar tek cümle gibi "
             "çevrilir ve TV'de tek kutuda, tuş simgeleriyle birlikte gösterilir.",
-    "phone": "Oyundaki telefona mesaj geldiğinde telefon ekranının (mesajların) olduğu yeri fareyle sürükle. Her "
-             "mesaj ayrı çevrilir ve TV'de tek kutuda alt alta gösterilir.",
+    "phone": "Oyunda mesaj gelince ekranın köşesinde (GTA 6'da sağ altta) çıkan bildirim kartının yerini fareyle "
+             "sürükle. Gelen her mesaj çevrilir; TV'de nerede ve nasıl görüneceğini aşağıdan seç (kartın üstünde, "
+             "yanında, ekranın altında ya da altyazı gibi).",
     "gta_phone": "Burada alan seçilmez: oyunda telefonu eline alınca program telefonu kendisi bulur (eğik tutulsa, "
-                 "elde oynasa da). Bulduğu telefon görüntüde yeşil çerçeveyle gösterilir.",
+                 "elde oynasa da); haritayı açınca da yer kartlarını kendisi bulur. Bulduğu telefon görüntüde yeşil "
+                 "çerçeveyle gösterilir. Türkçenin nerede görüneceğini aşağıdan seç.",
 }
 _TOKEN_EN = re.compile(r"⟦\d+\|([^⟧]*)⟧")
 _TOKEN_TR = re.compile(r"⟦\d+⟧")
@@ -239,11 +241,14 @@ class RegionPage(QWidget):
         self.place = QComboBox()
         for value, label in (("cover", "İngilizcenin üstüne"), ("below", "İngilizcenin altına"),
                              ("above", "İngilizcenin üstünde (yukarıda)"), ("bottom", "Ekranın altında, ortada"),
-                             ("top", "Ekranın üstünde, ortada")):
+                             ("top", "Ekranın üstünde, ortada"), ("subtitle", "Altyazı gibi")):
             self.place.addItem(label, value)
         self.place.currentIndexChanged.connect(lambda _: self._set_area("place", self.place.currentData(), True))
         card.add(SettingRow("Nerede", "Üstüne: Türkçe kutu İngilizcenin yerine geçer. Altına / yukarıda: İngilizce "
-                            "görünür kalır. Ekranın altı / üstü: alanın yeri ne olursa olsun sabit yerde.", self.place))
+                            "görünür kalır. Ekranın altı / üstü: alanın yeri ne olursa olsun sabit yerde. Altyazı "
+                            "gibi: konuşma altyazısının yerinde, TV Görünümü'ndeki altyazı ayarlarıyla (mesajı "
+                            "gönderenin adı renkli, başta); aşağıdaki boyut ve renkler o zaman kullanılmaz.",
+                            self.place))
         self.offset, self.offset_row = self._area_slider("Kenardan uzaklık", None, 0, 45, "offset", unit="%",
                                                          restyle=True)
         card.add(self.offset_row)
@@ -281,33 +286,38 @@ class RegionPage(QWidget):
         return card
 
     def _build_phone_card(self):
-        card = Card("2 · GTA 6 telefonu",
-                    "Telefonu açınca ekrandaki mesajlar okunur, çevrilir ve Türkçesi TV'de gösterilir: varsayılan "
-                    "olarak telefonun kendi üstünde, her mesaj kendi balonunda, balonun renginde ve telefonun "
-                    "eğikliğinde (oyunun telefonu Türkçe gibi). Kaydırırken Türkçe kalkar, durunca yeniden çizilir; "
-                    "telefonu indirince kalkar. Yalnız GTA 6 oynanırken (ya da oyun henüz tanınmadan) çalışır. Gelen "
-                    "mesaj bildirimi için \"Telefon mesajları\" alanı ayrıca durur.")
+        card = Card("2 · GTA 6 telefonu ve haritası",
+                    "Telefonu eline alınca ekrandaki mesajlar okunur ve çevrilir; haritada bir yerin üstüne "
+                    "gelince çıkan kartın açıklaması da. Türkçenin nerede görüneceğini aşağıdan seç. Yalnız GTA 6 "
+                    "oynanırken (ya da oyun henüz tanınmadan) çalışır. Sağ altta çıkan gelen mesaj bildirimi için "
+                    "üstteki \"Mesaj bildirimi\" alanı ayrıca durur.")
         self.phone_toggle = Toggle(True)
         self.phone_toggle.toggled.connect(lambda v: self._set_phone("enabled", v))
         card.add(SettingRow("Telefonu çevir", "Kapalıyken telefon aranmaz.", self.phone_toggle))
-        self.map_toggle = Toggle(True)
-        self.map_toggle.toggled.connect(self._set_map)
-        card.add(SettingRow("Haritadaki yer kartlarını çevir",
-                            "Haritada imleci bir dükkânın, garajın ya da görevin üstüne getirince çıkan kartın "
-                            "açıklaması ve etiketleri Türkçe olarak kartın kendi yerinde, kartın renginde gösterilir; "
-                            "yerin adı (başlık) olduğu gibi kalır. Harita kımıldarken kalkar, durunca gelir.",
-                            self.map_toggle))
         self.phone_place = QComboBox()
-        for value, label in (("on", "Telefonun üstünde (oyundaki gibi)"), ("bubbles", "Yanında, baloncuklarda"),
-                             ("panel", "Yanında, tek panelde")):
+        for value, label in (("on", "Telefonun üstünde (oyundaki gibi)"), ("subtitle", "Altyazı gibi"),
+                             ("bubbles", "Yanında, baloncuklarda (eski)"), ("panel", "Yanında, tek panelde (eski)")):
             self.phone_place.addItem(label, value)
         self.phone_place.currentIndexChanged.connect(
             lambda _: self._set_phone("place", self.phone_place.currentData()))
-        card.add(SettingRow("Nerede",
-                            "Üstünde: her mesajın Türkçesi İngilizcesinin yerine, kendi balonunda. Yanında, "
-                            "baloncuklarda: telefonun boş tarafında, her mesaj kendi hizasında. Tek panelde: bütün "
-                            "mesajlar alt alta (başında » olanlar senin mesajların). Aşağıdaki boyut ve renkler "
-                            "yalnız \"yanında\" için.", self.phone_place))
+        card.add(SettingRow("Telefon mesajları nerede",
+                            "Telefonun üstünde: her mesajın Türkçesi kendi balonunda, balonun renginde ve telefonun "
+                            "eğikliğinde; kaydırırken kalkar, durunca gelir (telefon elde çok sallanırsa Türkçe biraz "
+                            "geriden gelir). Altyazı gibi: yeni mesajlar konuşma altyazısının yerinde, altyazı "
+                            "ayarlarıyla, gönderenin adıyla (en çok son 3 mesaj). Yanında: telefonun boş tarafında; "
+                            "baloncuklarda her mesaj kendi hizasında, tek panelde alt alta. Aşağıdaki boyut ve "
+                            "renkler yalnız \"yanında\" için.", self.phone_place))
+        self.map_place = QComboBox()
+        for value, label in (("card", "Kartın üstünde (oyundaki gibi)"), ("subtitle", "Altyazı gibi"),
+                             ("off", "Kapalı")):
+            self.map_place.addItem(label, value)
+        self.map_place.currentIndexChanged.connect(lambda _: self._set_map(self.map_place.currentData()))
+        card.add(SettingRow("Harita kartları",
+                            "Haritada imleci bir dükkânın, bankanın ya da görevin üstüne getirince çıkan kart. "
+                            "Kartın üstünde: açıklama ve etiketler (\"GÜVENLİK\", \"DÜŞÜK\") kartın kendi yerinde, "
+                            "kartın yazısıyla; yerin adı (başlık) olduğu gibi kalır. Altyazı gibi: yerin adıyla "
+                            "birlikte konuşma altyazısının yerinde. Harita kımıldarken kalkar, durunca ~1 sn'de "
+                            "gelir.", self.map_place))
         card.add(Divider())
         self.phone_size, size_row = self._phone_slider("Yazı boyutu", "Sığmazsa kendiliğinden küçülür.", 60, 160,
                                                        "size", "%")
@@ -361,17 +371,23 @@ class RegionPage(QWidget):
         if key == "enabled":
             self._show_phone_status()
 
-    def _set_map(self, on):
-        """GTA 6's map cards on / off: kept at once."""
+    def _set_map(self, value):
+        """GTA 6's map cards: on the card / as a subtitle / off, kept at once."""
         if self._syncing:
             return
-        self.cfg.setdefault("regions", {}).setdefault("gta_map", {})["enabled"] = bool(on)
+        look = self.cfg.setdefault("regions", {}).setdefault("gta_map", {})
+        look["enabled"] = value != "off"
+        if value != "off":
+            look["place"] = value
         self.win.persist_config(("regions", "gta_map", "enabled"))
+        self.win.persist_config(("regions", "gta_map", "place"))
 
     def _sync_phone_card(self):
         look = self.win.regions.phone_look()
         self._syncing = True            # showing the saved values, not changing them
-        self.map_toggle.setChecked(bool((self.cfg.get("regions", {}).get("gta_map") or {}).get("enabled", True)))
+        map_look = self.win.regions.map_look()
+        self.map_place.setCurrentIndex(max(0, self.map_place.findData(
+            map_look.get("place", "card") if map_look.get("enabled", True) else "off")))
         self.phone_toggle.setChecked(bool(look.get("enabled")))
         self.phone_place.setCurrentIndex(max(0, self.phone_place.findData(look.get("place", "on"))))
         for slider, key in ((self.phone_size, "size"), (self.phone_opacity, "opacity")):
