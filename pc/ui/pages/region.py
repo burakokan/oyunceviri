@@ -21,6 +21,7 @@ from gt.winutil import find_window
 
 from .. import theme
 from ..widgets import Card, Divider, ImageView, RegionSelector, SettingRow, Toggle, draw_lines_preview, icon_button
+from ..game_look import GameLookPanel
 from .tv_look import ColorButton
 
 PREVIEW_WIDTH = 1280
@@ -268,18 +269,29 @@ class RegionPage(QWidget):
         card.add(size_row)
         self.keep_lines = Toggle(True)
         self.keep_lines.toggled.connect(lambda v: self._set_area("keep_lines", v, True))
-        card.add(SettingRow("Satır sayısı İngilizceyle aynı",
-                            "Türkçe, İngilizce kaç satırsa o kadar satırda gösterilir (\"Paradise Taxi / "
-                            "Dialing...\" iki satır kalır); sığmazsa yazı biraz küçülür. Kapalıyken kutu aşağı "
-                            "doğru uzar.", self.keep_lines))
+        keep_row = SettingRow("Satır sayısı İngilizceyle aynı",
+                              "Türkçe, İngilizce kaç satırsa o kadar satırda gösterilir (\"Paradise Taxi / "
+                              "Dialing...\" iki satır kalır); sığmazsa yazı biraz küçülür. Kapalıyken kutu aşağı "
+                              "doğru uzar.", self.keep_lines)
+        card.add(keep_row)
         self.fg = ColorButton(lambda v: self._set_area("fg", v, True))
-        card.add(SettingRow("Yazı rengi", None, self.fg))
+        fg_row = SettingRow("Yazı rengi", None, self.fg)
+        card.add(fg_row)
         self.bg = ColorButton(lambda v: self._set_area("bg", v, True))
-        card.add(SettingRow("Kutu rengi", None, self.bg))
+        bg_row = SettingRow("Kutu rengi", None, self.bg)
+        card.add(bg_row)
         self.opacity, opacity_row = self._area_slider("Kutunun opaklığı", "0: kutu yok, yazı gölgeli. 100: "
                                                       "İngilizceyi tamamen kapatır.", 0, 100, "opacity", unit="%",
                                                       restyle=True)
         card.add(opacity_row)
+        self.box_rows = [size_row, keep_row, fg_row, bg_row, opacity_row]
+        # "Oyundaki gibi": its own look settings, one set per area
+        self.game_looks = {}
+        for kind in ("objective", "hint", "phone"):
+            panel = GameLookPanel(self.win, kind, positions=True)
+            panel.setVisible(False)
+            card.add(panel)
+            self.game_looks[kind] = panel
         row = QHBoxLayout()
         sample = icon_button(theme.Icon.TV, "TV'de örnek göster")
         sample.clicked.connect(lambda: self.win.regions.preview(self.area))
@@ -308,8 +320,30 @@ class RegionPage(QWidget):
                             "eğikliğinde; kaydırırken kalkar, durunca gelir (telefon elde çok sallanırsa Türkçe biraz "
                             "geriden gelir). Altyazı gibi: yeni mesajlar konuşma altyazısının yerinde, altyazı "
                             "ayarlarıyla, gönderenin adıyla (en çok son 3 mesaj). Yanında: telefonun boş tarafında; "
-                            "baloncuklarda her mesaj kendi hizasında, tek panelde alt alta. Aşağıdaki boyut ve "
-                            "renkler yalnız \"yanında\" için.", self.phone_place))
+                            "baloncuklarda her mesaj kendi hizasında, tek panelde alt alta. Görünüm ayarları "
+                            "seçtiğine göre hemen altta.", self.phone_place))
+        self.phone_game_title = QLabel("<b>Telefonun üstündeki Türkçe</b>")
+        card.add(self.phone_game_title)
+        self.phone_game = GameLookPanel(self.win, "gta_phone", positions=False)
+        card.add(self.phone_game)
+        self.phone_beside_title = QLabel("<b>Telefonun yanındaki Türkçe</b>")
+        card.add(self.phone_beside_title)
+        self.phone_size, size_row = self._phone_slider("Yazı boyutu", "Sığmazsa kendiliğinden küçülür.", 60, 160,
+                                                       "size", "%")
+        card.add(size_row)
+        self.phone_fg = ColorButton(lambda v: self._set_phone("fg", v))
+        fg_row = SettingRow("Yazı rengi", None, self.phone_fg)
+        card.add(fg_row)
+        self.phone_bg = ColorButton(lambda v: self._set_phone("bg", v))
+        bg_row = SettingRow("Panel / etiket rengi", "Baloncuklarda sohbetin adı ve kısa yazıların etiketi.",
+                            self.phone_bg)
+        card.add(bg_row)
+        self.phone_opacity, opacity_row = self._phone_slider("Panelin opaklığı",
+                                                             "0: panel yok, yazı gölgeli. Baloncuklar en az %85.", 0,
+                                                             100, "opacity", "%")
+        card.add(opacity_row)
+        self.phone_beside = [self.phone_beside_title, size_row, fg_row, bg_row, opacity_row]
+        card.add(Divider())
         self.map_place = QComboBox()
         for value, label in (("card", "Kartın üstünde (oyundaki gibi)"), ("subtitle", "Altyazı gibi"),
                              ("off", "Kapalı")):
@@ -321,19 +355,11 @@ class RegionPage(QWidget):
                             "kartın yazısıyla; yerin adı (başlık) olduğu gibi kalır. Altyazı gibi: yerin adıyla "
                             "birlikte konuşma altyazısının yerinde. Harita kımıldarken kalkar, durunca ~1 sn'de "
                             "gelir.", self.map_place))
+        self.map_game_title = QLabel("<b>Harita kartındaki Türkçe</b>")
+        card.add(self.map_game_title)
+        self.map_game = GameLookPanel(self.win, "gta_map", positions=True)
+        card.add(self.map_game)
         card.add(Divider())
-        self.phone_size, size_row = self._phone_slider("Yazı boyutu", "Sığmazsa kendiliğinden küçülür.", 60, 160,
-                                                       "size", "%")
-        card.add(size_row)
-        self.phone_fg = ColorButton(lambda v: self._set_phone("fg", v))
-        card.add(SettingRow("Yazı rengi", None, self.phone_fg))
-        self.phone_bg = ColorButton(lambda v: self._set_phone("bg", v))
-        card.add(SettingRow("Panel / etiket rengi", "Baloncuklarda sohbetin adı ve kısa yazıların etiketi.",
-                            self.phone_bg))
-        self.phone_opacity, opacity_row = self._phone_slider("Panelin opaklığı",
-                                                             "0: panel yok, yazı gölgeli. Baloncuklar en az %85.", 0,
-                                                             100, "opacity", "%")
-        card.add(opacity_row)
         self.phone_status = QLabel("Durum: —")
         self.phone_status.setObjectName("muted")
         card.add(self.phone_status)
@@ -371,6 +397,8 @@ class RegionPage(QWidget):
         self.cfg.setdefault("regions", {}).setdefault("gta_phone", {})[key] = value
         self.win.persist_config(("regions", "gta_phone", key))
         self.win.regions.restyle()
+        if key == "place":
+            self._show_phone_looks()
         if key == "enabled":
             self._show_phone_status()
 
@@ -384,6 +412,7 @@ class RegionPage(QWidget):
             look["place"] = value
         self.win.persist_config(("regions", "gta_map", "enabled"))
         self.win.persist_config(("regions", "gta_map", "place"))
+        self._show_phone_looks()
 
     def _sync_phone_card(self):
         look = self.win.regions.phone_look()
@@ -398,8 +427,23 @@ class RegionPage(QWidget):
             slider.value_label.setText(f"{int(look[key])}{slider.unit}")
         self.phone_fg.set_value(look["fg"])
         self.phone_bg.set_value(look["bg"])
+        self.phone_game.sync()
+        self.map_game.sync()
         self._syncing = False
+        self._show_phone_looks()
         self._show_phone_status()
+
+    def _show_phone_looks(self):
+        """Only the look settings of the chosen places are shown."""
+        place = self.win.regions.phone_look().get("place", "on")
+        self.phone_game_title.setVisible(place == "on")
+        self.phone_game.setVisible(place == "on")
+        for w in self.phone_beside:
+            w.setVisible(place in ("bubbles", "panel"))
+        map_look = self.win.regions.map_look()
+        on_card = map_look.get("enabled", True) and map_look.get("place", "card") == "card"
+        self.map_game_title.setVisible(on_card)
+        self.map_game.setVisible(on_card)
 
     def _show_phone_status(self, text=None):
         if text is None:
@@ -532,8 +576,15 @@ class RegionPage(QWidget):
         """Only the controls that matter for the chosen filter / place are shown."""
         self.bg_row.setVisible(a["filter"] == "dark_box")
         fixed = a["place"] in ("top", "bottom")
+        boxed = a["place"] not in ("game", "subtitle")
         self.offset_row.setVisible(fixed)
-        self.align_row.setVisible(not fixed)
+        self.align_row.setVisible(boxed and not fixed)
+        for w in self.box_rows:
+            w.setVisible(boxed)
+        for kind, panel in self.game_looks.items():
+            panel.setVisible(a["place"] == "game" and kind == self.area)
+            if kind == self.area:
+                panel.sync()
 
     def on_region_status(self, kind, text):
         if kind == "gta_phone":

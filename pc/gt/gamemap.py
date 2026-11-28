@@ -22,6 +22,7 @@ TAB_BAND = 0.12         # the tab bar's words stand in this top share of the pic
 HINTS = (0.80, 0.64, 0.99, 0.995)     # x0, y0, x1, y1: where the map's button hints stand
 _HINT_WORDS = ("RECENTER", "SETDESTINATION", "ADDMARKER", "2DVIEW", "3DVIEW", "REMOVEDESTINATION")
 _LOWER = re.compile(r"[a-z]")
+_TOKENS = re.compile(r"⟦\d+(?:\|[^⟧]*)?⟧")
 _LETTERS = re.compile(r"[A-Za-z]")
 # The card's labels, as the game's Turkish edition would print them (a word alone is often mistranslated: "TAKE VALUE")
 LABELS = {
@@ -92,14 +93,31 @@ class MapReader:
         doubloons 🪙 and") joined; far apart on the same row ("SECURITY ... LOW") they stay apart."""
         r = self.det(img, use_det=True, use_cls=False, use_rec=False)
         h, w = img.shape[:2]
-        out = []
+        out, icons = [], []
         for q in (r.boxes if r.boxes is not None else []):
             x0, y0 = np.floor(q.min(0)).astype(int)
             x1, y1 = np.ceil(q.max(0)).astype(int)
             x0, y0, x1, y1 = max(0, x0 - 2), max(0, y0 - 2), min(w, x1 + 2), min(h, y1 + 2)
-            if y1 - y0 < min_h or x1 - x0 < 1.2 * (y1 - y0):
-                continue                    # too small, or square: a map icon, not a word ("LOW" is a little wider)
+            if y1 - y0 >= min_h and x1 - x0 < 1.2 * (y1 - y0):
+                # square: an icon ("🃏" after "cards"), kept to be put back in the Turkish
+                icons.append((int(x0 + offset[0]), int(y0 + offset[1]), int(x1 + offset[0]), int(y1 + offset[1])))
+                continue
+            if y1 - y0 < min_h:
+                continue                    # too small
             if skip((x0 + offset[0], y0 + offset[1], x1 + offset[0], y1 + offset[1])):
+                continue
+            pieces = _icon_split(img, (x0, y0, x1, y1))
+            if pieces:
+                # coloured icons inside white text ("cards 🃏 doubloons 🪙 and"): the words read on their own
+                bg = paint.background(img, (x0, y0, x1, y1))
+                for kind, (a0, a1) in pieces:
+                    rect = (int(a0 + offset[0]), int(y0 + offset[1]), int(a1 + offset[0]), int(y1 + offset[1]))
+                    if kind == "icon":
+                        icons.append(rect)
+                        continue
+                    rr = self.rec(img[y0:y1, a0:a1], use_det=False, use_cls=False)
+                    if rr.txts and rr.scores[0] >= MIN_SCORE and rr.txts[0].strip():
+                        out.append({"rect": rect, "text": rr.txts[0].strip(), "bg": bg})
                 continue
             rr = self.rec(img[y0:y1, x0:x1], use_det=False, use_cls=False)
             if not rr.txts or rr.scores[0] < MIN_SCORE:
@@ -122,11 +140,62 @@ class MapReader:
                 if (abs((y0 + y1) / 2 - (b0 + b1) / 2) < 0.4 * lh and -0.2 * lh <= x0 - a1 <= 2.6 * lh
                         and float(np.abs(ln["bg"] - m["bg"]).max()) < 30 and _caps(ln["text"]) == _caps(m["text"])):
                     m["rect"] = (a0, min(b0, y0), x1, max(b1, y1))
-                    m["text"] = f"{m['text']} {ln['text']}"
+                    m["parts"].append((x0, ln["text"]))
                     break
             else:
-                merged.append(dict(ln))
+                merged.append(dict(ln, parts=[(x0, ln["text"])]))
+        # the icons on a line (between its words, or right after its end): "⟦n|•⟧" where they stand
+        n = 0
+        for m in merged:
+            a0, b0, a1, b1 = m["rect"]
+            lh = b1 - b0
+            m["icons"] = {}
+            for ic in icons:
+                cx, cy = (ic[0] + ic[2]) / 2, (ic[1] + ic[3]) / 2
+                if abs(cy - (b0 + b1) / 2) < 0.4 * lh and a0 - 1.6 * lh <= cx <= a1 + 1.6 * lh and \
+                        ic[3] - ic[1] <= 1.6 * lh:
+                    n += 1
+                    m["icons"][str(n)] = ic
+                    m["parts"].append((ic[0], f"⟦{n}|•⟧"))
+                    m["rect"] = (min(m["rect"][0], ic[0]), m["rect"][1], max(m["rect"][2], ic[2]), m["rect"][3])
+            m["text"] = " ".join(t for _, t in sorted(m["parts"]))
         return merged
+
+
+def _icon_split(img, box):
+    """A box of white text with coloured icons in it -> [("text" | "icon", (x0, x1))] left to right, or None when it
+    has none (a coloured word alone, "LOW", is text)."""
+    x0, y0, x1, y1 = box
+    crop = img[y0:y1, x0:x1]
+    bh = y1 - y0
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    colour = (hsv[..., 1] > 90) & (hsv[..., 2] > 110)
+    white = (hsv[..., 1] < 50) & (hsv[..., 2] > 190)
+    if white.sum() < 0.04 * crop.shape[0] * crop.shape[1]:
+        return None
+    cols = np.flatnonzero(colour.sum(axis=0) >= 0.3 * bh)
+    if len(cols) == 0:
+        return None
+    runs, start, last = [], cols[0], cols[0]
+    for c in cols[1:]:
+        if c - last > 4:
+            runs.append((start, last))
+            start = c
+        last = c
+    runs.append((start, last))
+    runs = [(a - 3, b + 4) for a, b in runs if 0.3 * bh <= b - a + 1 <= 1.6 * bh]
+    if not runs:
+        return None
+    out, at = [], 0
+    for a, b in runs:
+        a, b = max(0, a), min(crop.shape[1], b)
+        if a - at >= 0.6 * bh:
+            out.append(("text", (x0 + at, x0 + a)))
+        out.append(("icon", (x0 + a, x0 + b)))
+        at = b
+    if crop.shape[1] - at >= 0.6 * bh:
+        out.append(("text", (x0 + at, x1)))
+    return out
 
 
 def is_map(reader, frame, cache=None):
@@ -152,7 +221,7 @@ def is_map(reader, frame, cache=None):
 
 
 def _caps(text):
-    letters = _LETTERS.findall(text)
+    letters = _LETTERS.findall(_TOKENS.sub("", text))
     return len(letters) >= 2 and not _LOWER.search(text)
 
 
@@ -191,7 +260,7 @@ def find_card(reader, frame):
     paras = []
     for ln in lines:
         text = ln["text"].lstrip()
-        price = text.startswith("$")        # "$ No collectibles to sell": a line of its own
+        price = text.startswith(("$", "⟦"))   # "$ No collectibles to sell" (icon first): a line of its own
         go_on = text[:1].islower()          # "cards doubloons and": the rest of the line above
         if not (_sentence(text) or price or (go_on and len(_LETTERS.findall(text)) >= 3)):
             continue
@@ -252,7 +321,13 @@ def find_card(reader, frame):
         elif _sentence(text) or label(text) or text.startswith("$"):
             # "$ No collectibles to sell", "Jason only" (not a map label over the card: "Rialto Island")
             blocks.append({"kind": "sub", "text": text.lstrip("$ "), "rows": [ln["rect"]], "icon": icon})
-    return {"title": title, "title_text": body.get("title_text", ""), "blocks": blocks}
+    # the icons in the card's texts, cut out of the picture (see-through around them)
+    icons = {}
+    for ln in lines:
+        for n, rect in (ln.get("icons") or {}).items():
+            if any(f"⟦{n}|" in b["text"] for b in blocks):
+                icons[n] = paint.icon_cut(frame, rect, ln["bg"])
+    return {"title": title, "title_text": body.get("title_text", ""), "blocks": blocks, "icons": icons}
 
 
 def _after_icon(frame, rect, bg, lh):
@@ -267,10 +342,16 @@ def _after_icon(frame, rect, bg, lh):
         return rect
     return x0 + int(cols[gaps[0] + 1]) - 2, y0, x1, y1
 
-def paint_card(frame, card, turkish):
+def paint_card(frame, card, turkish, style=None, where="cover", bounds=None):
     """The card's texts in Turkish over the English -> (x, y, BGRA) in frame pixels, or None. The English letters are
     taken out of the picture (filled in from the card around them: the card is see-through, the map shows through
-    it) and the Turkish is written there, in the card's letters' colour; the rest of the card stays the game's own."""
+    it) and the Turkish is written there, in the card's letters' colour; the rest of the card stays the game's own.
+    Icons in the text ("⟦n⟧", card["icons"]) are drawn back where the Turkish has them. style: paint.Style (size,
+    font, colours, outline, icons). where: "cover" (over the English) or "below" / "above": a Turkish copy of the
+    whole card under / over it, the English card left as it is. bounds: (top, bottom) of the screen in this
+    picture's pixels when it is a cut-out of the frame (the copy may go outside the cut-out)."""
+    style = style or paint.Style()
+    icons = card.get("icons") or {}
     h, w = frame.shape[:2]
     rects = [r for b in card["blocks"] for r in b["rows"]]
     lh = float(np.median([r[3] - r[1] for r in rects]))
@@ -289,17 +370,20 @@ def paint_card(frame, card, turkish):
     # see-through card stops a walk along its colour too early
     inner = max(r[2] for r in rects)
     texts = []
+    ends = []                   # where the painted parts reach (the card's copy must hold them)
     for k, b in enumerate(blocks):
         tr = (turkish.get(b["text"]) or "").strip()
         if not tr or _key(tr) == _key(b["text"]):
             continue
+        if not style.icons:
+            tr = re.sub(r"\s*⟦\d+⟧\s*", " ", tr).strip()
         rows = b["rows"]
         rect = (min(r[0] for r in rows), min(r[1] for r in rows), max(r[2] for r in rows), max(r[3] for r in rows))
         bg = paint.background(frame, rect, pad=max(3, int(0.15 * lh)))
         if b.get("icon"):
             rect = _after_icon(frame, rect, bg, lh)
         tight = paint.tight(frame, rect, bg)
-        fg = paint.ink(frame, tight, bg)
+        fg = style.ink(paint.ink(frame, tight, bg))
         room = paint.room(frame, tight, bg, (cx0, cy0, cx1, cy1), lab=lab)
         pad = int(max(3, min(0.25 * lh, tight[0] - room[0], tight[1] - room[1])))
         tx0, ty0, tx1, ty1 = tight
@@ -309,10 +393,10 @@ def paint_card(frame, card, turkish):
             tr = tr.replace("i", "İ").upper()
             right_edge = tx0 > (rect[0] + cx1) / 2 and tx0 > min(r[0] for r in rects) + 3 * lh
             width = (tx1 - room[0] - pad) if right_edge else (room[2] - pad - tx0)
-            cap = ty1 - ty0
-            fnt = paint.font(cap / paint.CAP_EM, "condensed")
+            cap = (ty1 - ty0) * style.scale
+            fnt = style.font(cap / paint.CAP_EM, "condensed")
             while fnt.getlength(tr) > max(width, tx1 - tx0) and fnt.size > 0.6 * cap / paint.CAP_EM:
-                fnt = paint.font(fnt.size * 0.94, "condensed")
+                fnt = style.font(fnt.size * 0.94, "condensed")
             lines, p = [tr], cap / paint.CAP_EM * 1.2
             asc = fnt.getbbox("H")[1]
             top = ty0 - asc - (p - sum(fnt.getmetrics())) / 2       # the capitals' tops where the English ones were
@@ -333,7 +417,8 @@ def paint_card(frame, card, turkish):
             nxt = blocks[k + 1]["rows"][0][1] - 0.3 * lh if k + 1 < len(blocks) else cy1
             width = max(tx1 - tx0, room[2] - pad - tx0, inner - tx0)
             height = max(ty1 - ty0, min(room[3], nxt) - pad - ty0, 0.85 * len(rows) * pitch)
-            fnt, lines, p, fits = paint.layout(tr, width, height, pitch, "regular", 0.7)
+            fnt, lines, p, fits = paint.layout(tr, width, height, pitch * style.scale, "regular", style.min_share,
+                                              style, icons)
             if not fits:
                 keep = max(1, int((height + 0.35 * p) // p))
                 if keep < len(lines):
@@ -342,12 +427,18 @@ def paint_card(frame, card, turkish):
             # from where the English starts (its first line's letters where the Turkish first line's are)
             top = ty0 - (p - (ty1 - ty0) / len(rows)) / 2
             weight = "regular"
-        text_w = max(fnt.getlength(line) for line in lines)
+        text_w = max(paint.text_len(fnt, line, icons) for line in lines)
         text_x = tx1 - text_w if right_edge else tx0
+        ends.append((text_x, top, text_x + text_w, top + len(lines) * p))
         # the English letters out (a little around them, so a slightly shifted TV picture shows none of them)
         e0, e1 = (tx0 - 1 if b.get("icon") else max(cx0, tx0 - pad)), min(cx1, tx1 + pad)
         f0, f1 = max(cy0, ty0 - pad), min(cy1, ty1 + pad)
+        chosen, alpha = style.fill(bg)
+        # the English letters always out; the chosen colour laid over that at its opacity
         patch = paint.erase(frame, (e0, f0, e1, f1), bg)
+        if style.bg is not None:
+            k = alpha / 255
+            patch[..., :3] = np.clip(patch[..., :3] * (1 - k) + np.asarray(chosen) * k, 0, 255).astype(np.uint8)
         region = base[f0 - cy0:f1 - cy0, e0 - cx0:e1 - cx0]
         # laid over what is there already ("over", with straight colours: no dark seams at the faded borders)
         a = patch[..., 3:4].astype(np.float32) / 255
@@ -357,7 +448,7 @@ def paint_card(frame, card, turkish):
         region[..., :3] = np.clip(colour, 0, 255).astype(np.uint8)
         region[..., 3] = (out_a[..., 0] * 255).astype(np.uint8)
         ink_ = tuple(int(v) for v in np.clip(fg[::-1], 0, 255)) + (255,)
-        texts.append((text_x - cx0, top - cy0, lines, fnt.size, weight, p, ink_))
+        texts.append((text_x - cx0, top - cy0, lines, fnt.size, weight, p, ink_, fg))
     if not texts:
         return None
     s = paint.SUPER
@@ -365,9 +456,78 @@ def paint_card(frame, card, turkish):
     img = paint.Image.fromarray(cv2.resize(rgba, (rgba.shape[1] * s, rgba.shape[0] * s),
                                            interpolation=cv2.INTER_LINEAR))
     draw = paint.ImageDraw.Draw(img)
-    for x, y, lines, size, weight, p, ink_ in texts:
-        paint.draw_text(draw, x * s, y * s, lines, paint.font(size * s, weight), p * s, ink_)
-    return paint.cut(cx0, cy0, paint.shrink(img))
+    for x, y, lines, size, weight, p, ink_, fg in texts:
+        big = style.font(size * s, weight)
+        paint.draw_text(draw, x * s, y * s, lines, big, p * s, ink_, icons=icons, img=img,
+                        stroke=style.stroke(fg, big.size))
+    cover = paint.shrink(img)
+    if where not in ("below", "above"):
+        return paint.cut(cx0, cy0, cover)
+    return _card_copy(frame, card, cover, (cx0, cy0), ends, lh, where, bounds)
+
+
+def _card_copy(frame, card, cover, origin, ends, lh, where, bounds=None):
+    """A Turkish copy of the whole card (the game's card with the Turkish painted on it), under or over the English
+    card -> (x, y, BGRA). The copy has the card's rounded corners; where there is no room, it goes to the other side."""
+    h, w = frame.shape[:2]
+    cx0, cy0 = origin
+    rects = [r for b in card["blocks"] for r in b["rows"]] + ([card["title"]] if card.get("title") else [])
+    pad = 0.45 * lh
+    x0 = min([r[0] for r in rects] + [e[0] for e in ends]) - pad
+    y0 = min([r[1] for r in rects] + [e[1] for e in ends]) - pad
+    x1 = max([r[2] for r in rects] + [e[2] for e in ends]) + pad
+    y1 = max([r[3] for r in rects] + [e[3] for e in ends]) + pad
+    # the card's own edges: its plain colour spread from beside the first text (a message notification's card
+    # holds the sender's picture and name too); a see-through card (the map's) stops it early, the texts' box stays
+    first = card["blocks"][0]["rows"][0]
+    bg = paint.background(frame, first, pad=3)
+    t = paint.tight(frame, first, bg)
+    reach = paint.room(frame, t, bg)
+    seed = (max(0, t[0] - 3), (t[1] + t[3]) // 2)
+    flood = np.zeros((h + 2, w + 2), np.uint8)
+    soft = cv2.GaussianBlur(frame, (3, 3), 0)
+    cv2.floodFill(soft.copy(), flood, seed, (0, 0, 0), (6, 6, 6), (6, 6, 6),
+                  4 | cv2.FLOODFILL_MASK_ONLY | (255 << 8))
+    ys, xs = np.nonzero(flood[1:-1, 1:-1])
+    if len(xs):
+        reach = (min(reach[0], xs.min()), min(reach[1], ys.min()), max(reach[2], xs.max() + 1),
+                 max(reach[3], ys.max() + 1))
+    # a card as dark as the scene behind it lets the colour run on: not further than a card's margins (the sender's
+    # picture on the left)
+    reach = (max(reach[0], x0 - 2.4 * lh), max(reach[1], y0 - 0.4 * lh), min(reach[2], x1 + 0.8 * lh),
+             min(reach[3], y1 + 0.4 * lh))
+    x0, y0, x1, y1 = (int(round(v)) for v in (min(x0, reach[0]), min(y0, reach[1]), max(x1, reach[2]),
+                                               max(y1, reach[3])))
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+    copy = np.dstack([frame[y0:y1, x0:x1], np.full((y1 - y0, x1 - x0), 255, np.uint8)])
+    # the Turkish painted over the copy
+    ch, cw = cover.shape[:2]
+    a0, b0 = max(x0, cx0), max(y0, cy0)
+    a1, b1 = min(x1, cx0 + cw), min(y1, cy0 + ch)
+    if a1 > a0 and b1 > b0:
+        top = cover[b0 - cy0:b1 - cy0, a0 - cx0:a1 - cx0].astype(np.float32)
+        al = top[..., 3:4] / 255
+        part = copy[b0 - y0:b1 - y0, a0 - x0:a1 - x0, :3].astype(np.float32)
+        copy[b0 - y0:b1 - y0, a0 - x0:a1 - x0, :3] = (top[..., :3] * al + part * (1 - al)).astype(np.uint8)
+    # rounded corners
+    r = max(2, int(0.3 * lh))
+    mask = np.zeros(copy.shape[:2], np.uint8)
+    cv2.rectangle(mask, (r, 0), (copy.shape[1] - 1 - r, copy.shape[0] - 1), 255, -1)
+    cv2.rectangle(mask, (0, r), (copy.shape[1] - 1, copy.shape[0] - 1 - r), 255, -1)
+    for cx, cy in ((r, r), (copy.shape[1] - 1 - r, r), (r, copy.shape[0] - 1 - r),
+                   (copy.shape[1] - 1 - r, copy.shape[0] - 1 - r)):
+        cv2.circle(mask, (cx, cy), r, 255, -1, cv2.LINE_AA)
+    copy[..., 3] = mask
+    gap = int(0.25 * lh)
+    ch = y1 - y0
+    top, bottom = bounds if bounds is not None else (0, h)
+    below, above = y1 + gap, y0 - gap - ch
+    y = below if where == "below" else above
+    if y + ch > bottom:
+        y = above                       # no room under it: over it
+    if y < top:
+        y = below if below + ch <= bottom else max(top, bottom - ch)
+    return x0, int(y), copy
 
 def _key(text):
     return "".join(ch for ch in text.casefold() if ch.isalnum())

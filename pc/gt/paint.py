@@ -8,6 +8,7 @@ until the colour changes (the bubble's edge, an icon, a picture). A longer Turki
 """
 import base64
 import os
+import re
 from functools import lru_cache
 
 import cv2
@@ -17,44 +18,108 @@ from PIL import Image, ImageDraw, ImageFont
 SUPER = 2               # drawn this many times larger, then shrunk: smooth letters
 MIN_SHARE = 0.78        # the smallest Turkish letters, as a share of the English letters' size
 LINE_EM = 1.5           # a game's line of text is this many font sizes high (GTA 6's phone: like Segoe UI at 1/1.5)
-_FONT_FILES = {"regular": ("segoeui.ttf", "arial.ttf", "tahoma.ttf"),
-               "semibold": ("seguisb.ttf", "segoeuib.ttf", "arialbd.ttf")}
-_WEIGHTS = {"regular": 480, "semibold": 640}     # Segoe UI Variable (Windows 11): a little heavier than Regular
 _FONT_DIR = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
-
-
 CAP_EM = 0.7            # Bahnschrift: a capital letter is this many font sizes high
+# The fonts one can choose (all in Windows): files for regular / semibold / bold, or a variable font and its weights
+FAMILIES = {"auto": "Oyundaki gibi (Segoe UI)", "arial": "Arial", "tahoma": "Tahoma", "verdana": "Verdana",
+            "calibri": "Calibri", "bahnschrift": "Bahnschrift", "georgia": "Georgia"}
+_FILES = {"auto": ("segoeui.ttf", "seguisb.ttf", "segoeuib.ttf"), "arial": ("arial.ttf", "arialbd.ttf", "arialbd.ttf"),
+          "tahoma": ("tahoma.ttf", "tahomabd.ttf", "tahomabd.ttf"),
+          "verdana": ("verdana.ttf", "verdanab.ttf", "verdanab.ttf"),
+          "calibri": ("calibri.ttf", "calibrib.ttf", "calibrib.ttf"),
+          "georgia": ("georgia.ttf", "georgiab.ttf", "georgiab.ttf")}
+_VARIABLE = {"auto": ("SegUIVar.ttf", {"regular": 480, "semibold": 640, "bold": 760}, [10]),
+             "bahnschrift": ("bahnschrift.ttf", {"regular": 400, "semibold": 600, "bold": 700}, [100])}
+_STEP = {"regular": 0, "semibold": 1, "bold": 2}
 
 
-@lru_cache(maxsize=64)
-def font(px, weight="regular"):
-    """regular / semibold: Segoe UI (Variable on Windows 11); condensed: Bahnschrift Bold Condensed, like GTA's
-    capitals ("STYLE", "SET DESTINATION")."""
+@lru_cache(maxsize=128)
+def font(px, weight="regular", family="auto"):
+    """weight: regular / semibold / bold, or condensed (Bahnschrift Bold Condensed, like GTA's capitals: "STYLE",
+    "SET DESTINATION"; with another family chosen, its bold). family: a FAMILIES key (Segoe UI: Variable on
+    Windows 11)."""
     size = max(6, int(round(px)))
+    family = family if family in FAMILIES else "auto"
     if weight == "condensed":
-        for name, axes in (("bahnschrift.ttf", [700, 75]), ("arialbd.ttf", None)):
-            path = os.path.join(_FONT_DIR, name)
+        if family in ("auto", "bahnschrift"):
+            path = os.path.join(_FONT_DIR, "bahnschrift.ttf")
             if os.path.exists(path):
                 fnt = ImageFont.truetype(path, size)
-                if axes:
-                    try:
-                        fnt.set_variation_by_axes(axes)
-                    except (OSError, ValueError):
-                        pass
+                try:
+                    fnt.set_variation_by_axes([700, 75])
+                except (OSError, ValueError):
+                    pass
                 return fnt
-    var = os.path.join(_FONT_DIR, "SegUIVar.ttf")
-    if os.path.exists(var):
-        try:
-            fnt = ImageFont.truetype(var, size)
-            fnt.set_variation_by_axes([_WEIGHTS.get(weight, 480), 10])
-            return fnt
-        except (OSError, ValueError):
-            pass
-    for name in _FONT_FILES.get(weight, _FONT_FILES["regular"]):
+        weight = "bold"
+    weight = weight if weight in _STEP else "regular"
+    if family in _VARIABLE:
+        name, weights, rest = _VARIABLE[family]
+        path = os.path.join(_FONT_DIR, name)
+        if os.path.exists(path):
+            try:
+                fnt = ImageFont.truetype(path, size)
+                fnt.set_variation_by_axes([weights[weight]] + rest)
+                return fnt
+            except (OSError, ValueError):
+                pass
+    files = _FILES.get(family, _FILES["auto"])
+    for name in (files[_STEP[weight]],) + files + _FILES["arial"]:
         path = os.path.join(_FONT_DIR, name)
         if os.path.exists(path):
             return ImageFont.truetype(path, size)
     return ImageFont.load_default()
+
+
+# The look of the Turkish painted the game's way, chosen per feature (GTA 6 phone, map cards, an area's "game" place):
+# size and the smallest size (% of the game's letters), font, bold, letters' colour and the background's ("" = the
+# game's own, measured), the background's opacity, an outline around the letters, the icons kept in the text.
+STYLE = {"size": 100, "min_size": 78, "font": "auto", "bold": False, "fg": "", "bg": "", "bg_opacity": 100,
+         "shadow": False, "icons": True}
+
+
+def _bgr(hex_):
+    hex_ = (hex_ or "").lstrip("#")
+    if len(hex_) != 6:
+        return None
+    try:
+        return np.array([int(hex_[4:6], 16), int(hex_[2:4], 16), int(hex_[0:2], 16)], np.float32)
+    except ValueError:
+        return None
+
+
+class Style:
+    """A feature's painting settings (STYLE keys) with what the painters need from them."""
+
+    def __init__(self, cfg=None):
+        d = {**STYLE, **(cfg or {})}
+        self.scale = max(0.5, min(2.0, float(d["size"]) / 100))
+        self.min_share = max(0.3, min(1.0, float(d["min_size"]) / 100 / self.scale))
+        self.family = d["font"] if d["font"] in FAMILIES else "auto"
+        self.bold = bool(d["bold"])
+        self.fg = _bgr(d["fg"])
+        self.bg = _bgr(d["bg"])
+        self.alpha = max(0, min(255, int(round(float(d["bg_opacity"]) * 2.55))))
+        self.shadow = bool(d["shadow"])
+        self.icons = bool(d["icons"])
+
+    def font(self, px, weight="regular"):
+        if self.bold and weight != "condensed":
+            weight = "bold" if weight == "semibold" else "semibold"
+        return font(px, weight, self.family)
+
+    def ink(self, measured):
+        return self.fg if self.fg is not None else measured
+
+    def fill(self, measured):
+        """-> (BGR, alpha 0-255) of the background painted under the Turkish."""
+        return (self.bg if self.bg is not None else measured), self.alpha
+
+    def stroke(self, ink_bgr, px):
+        """The outline around the letters (None: off): dark around light letters, light around dark ones."""
+        if not self.shadow:
+            return None
+        dark = float(np.mean(ink_bgr)) > 128
+        return max(1, int(round(px * 0.07))), ((0, 0, 0, 255) if dark else (255, 255, 255, 255))
 
 
 def hex_colour(bgr):
@@ -169,6 +234,33 @@ def room(img, rect, bg, limit=None, tol=16.0, stop=2, lab=None):
     return min(left, x0), min(up, y0), max(right + 1, x1), max(down + 1, y1)
 
 
+def fill_rect(img, rect, colour, alpha, feather=3):
+    """rect filled with one colour (the chosen background instead of the game's own) -> BGRA of rect, its border
+    fading out over `feather` px."""
+    x0, y0, x1, y1 = (int(round(v)) for v in rect)
+    out = np.zeros((y1 - y0, x1 - x0, 4), np.uint8)
+    out[..., :3] = np.clip(colour, 0, 255).astype(np.uint8)
+    a = np.full((y1 - y0, x1 - x0), alpha / 255.0, np.float32)
+    for i in range(min(feather, (y1 - y0) // 2, (x1 - x0) // 2)):
+        f = (i + 1) / (feather + 1)
+        a[i, :] = np.minimum(a[i, :], f * alpha / 255)
+        a[-1 - i, :] = np.minimum(a[-1 - i, :], f * alpha / 255)
+        a[:, i] = np.minimum(a[:, i], f * alpha / 255)
+        a[:, -1 - i] = np.minimum(a[:, -1 - i], f * alpha / 255)
+    out[..., 3] = (a * 255).astype(np.uint8)
+    return out
+
+
+def icon_cut(img, rect, bg):
+    """An icon cut out of the picture with its background made see-through (a card's "🃏") -> BGRA."""
+    x0, y0, x1, y1 = (int(round(v)) for v in rect)
+    pic = img[y0:y1, x0:x1]
+    dist = np.abs(pic.astype(np.float32) - np.asarray(bg, np.float32)).max(axis=2)
+    alpha = np.clip((dist - 18) * 6, 0, 255).astype(np.uint8)
+    alpha = cv2.GaussianBlur(alpha, (3, 3), 0)
+    return np.dstack([pic, alpha])
+
+
 def erase(img, rect, bg, feather=3):
     """The text in rect taken out of the picture: its letters filled in from around them (the card's colour and
     whatever shows through it stay) -> BGRA of rect, opaque, its border fading out over `feather` px."""
@@ -197,17 +289,44 @@ def erase(img, rect, bg, feather=3):
     return out
 
 
-def wrap(text, fnt, width):
-    """Greedy word wrap to `width` px -> lines (a word longer than a line is cut)."""
+_TOKEN = re.compile(r"(⟦\d+⟧)")
+
+
+def _icon_size(fnt, icon):
+    """An icon in the text: a little higher than the capitals (like the game's), its own width to height."""
+    h = 1.2 * fnt.size
+    ih, iw = icon.shape[:2]
+    return h * iw / max(1, ih), h
+
+
+def text_len(fnt, text, icons=None):
+    """How wide a piece of text is, its icons ("⟦1⟧") as wide as they are drawn."""
+    if not icons or "⟦" not in text:
+        return fnt.getlength(text)
+    total = 0.0
+    for part in _TOKEN.split(text):
+        n = part[1:-1] if _TOKEN.fullmatch(part) else None
+        if n is not None:
+            total += _icon_size(fnt, icons[n])[0] if n in icons else 0.0
+        elif part:
+            total += fnt.getlength(part)
+    return total
+
+
+def wrap(text, fnt, width, icons=None):
+    """Greedy word wrap to `width` px -> lines (a word longer than a line is cut). Icons ("⟦1⟧") count as words."""
     lines, cur = [], ""
     for word in text.split():
         trial = f"{cur} {word}" if cur else word
-        if fnt.getlength(trial) <= width:
+        if text_len(fnt, trial, icons) <= width:
             cur = trial
             continue
         if cur:
             lines.append(cur)
         cur = ""
+        if _TOKEN.fullmatch(word):
+            cur = word
+            continue
         # on a new line; a word longer than a line (a link, "@thiccmeditator") is cut where it reaches the edge
         for ch in word:
             if cur and fnt.getlength(cur + ch) > width:
@@ -219,27 +338,47 @@ def wrap(text, fnt, width):
     return lines
 
 
-def layout(text, width, height, pitch, weight="regular", min_share=MIN_SHARE):
+def layout(text, width, height, pitch, weight="regular", min_share=MIN_SHARE, style=None, icons=None):
     """The Turkish in a box `width` x `height` px with lines `pitch` px apart (the English text's) -> (font, lines,
-    line pitch, fits). The English size first, smaller down to min_share of it; at the smallest size it may not fit."""
+    line pitch, fits). The English size first, smaller down to min_share of it; at the smallest size it may not fit.
+    style: the chosen look (font, bold); icons: {n: BGRA} for the "⟦n⟧" in the text."""
     share = 1.0
     while True:
         p = pitch * share
-        fnt = font(p / LINE_EM, weight)
-        lines = wrap(text, fnt, width)
+        fnt = style.font(p / LINE_EM, weight) if style else font(p / LINE_EM, weight)
+        lines = wrap(text, fnt, width, icons)
         fits = len(lines) * p <= height + 0.35 * p
         if fits or share * 0.94 < min_share:
             return fnt, lines, p, fits
         share *= 0.94
 
 
-def draw_text(draw, x, y, lines, fnt, pitch, fill, align="left", width=0):
-    """Lines of text from (x, y) (the top of the first line), `pitch` px apart, each line's letters centred in it."""
+def draw_text(draw, x, y, lines, fnt, pitch, fill, align="left", width=0, icons=None, img=None, stroke=None):
+    """Lines of text from (x, y) (the top of the first line), `pitch` px apart, each line's letters centred in it.
+    icons: {n: BGRA} drawn where "⟦n⟧" stands (img: the picture drawn on); stroke: (width, colour) outline."""
     asc, desc = fnt.getmetrics()
+    extra = {"stroke_width": stroke[0], "stroke_fill": stroke[1]} if stroke else {}
     for i, line in enumerate(lines):
         top = y + i * pitch + (pitch - (asc + desc)) / 2
-        lx = x + (width - fnt.getlength(line)) / 2 if align == "center" else x
-        draw.text((lx, top), line, font=fnt, fill=fill)
+        lx = x + (width - text_len(fnt, line, icons)) / 2 if align == "center" else x
+        if not icons or "⟦" not in line or img is None:
+            draw.text((lx, top), _TOKEN.sub("", line) if "⟦" in line else line, font=fnt, fill=fill, **extra)
+            continue
+        cx = lx
+        mid = y + i * pitch + pitch / 2
+        for part in _TOKEN.split(line):
+            n = part[1:-1] if _TOKEN.fullmatch(part) else None
+            if n is not None:
+                if n in icons:
+                    iw, ih = _icon_size(fnt, icons[n])
+                    pic = cv2.resize(icons[n], (max(1, int(round(iw))), max(1, int(round(ih)))),
+                                     interpolation=cv2.INTER_AREA)
+                    img.alpha_composite(Image.fromarray(cv2.cvtColor(pic, cv2.COLOR_BGRA2RGBA)),
+                                        (int(round(cx)), int(round(mid - ih / 2))))
+                    cx += iw
+            elif part:
+                draw.text((cx, top), part, font=fnt, fill=fill, **extra)
+                cx += fnt.getlength(part)
 
 
 def canvas(w, h):

@@ -203,7 +203,9 @@ class GuidePage(QWidget):
             "Konuşma altyazısının dışındaki yazılar da çevrilir. Hepsinin ayarı <b>Altyazı Alanı</b> sayfasında, "
             "üstteki düğmelerle seçilir; her birinin Türkçesinin TV'de <b>nerede ve nasıl</b> görüneceğini sen "
             "seçersin (yazının kendi yerinde, yanında, ekranın altında ya da <b>altyazı gibi</b>: konuşma "
-            "altyazısının yerinde, TV Görünümü'ndeki altyazı ayarlarıyla)."))
+            "altyazısının yerinde, TV Görünümü'ndeki altyazı ayarlarıyla). <b>Oyundaki gibi</b> görünümde "
+            "Türkçenin yeri (İngilizcenin yerine, altına, üstüne), yazı boyutu, en küçük boyutu, yazı tipi, "
+            "kalınlık, yazı ve arka plan rengi, opaklık, yazının çevresine kenar ve simgeler ayrıca ayarlanır."))
         box.addWidget(_steps([
             "<b>GTA 6 telefonu</b> (\"GTA 6 telefon ve harita\"): alan seçilmez, telefonu eline alınca program "
             "kendisi bulur. Varsayılan: her mesajın Türkçesi telefonun üstünde, kendi balonunda, oyundaki gibi. "

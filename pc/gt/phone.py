@@ -491,13 +491,14 @@ def _pitch(messages, tight_h):
     return 1.3 * float(np.median(tight_h)) if tight_h else 30.0
 
 
-def cover_layer(screen, messages, turkish, title_bottom=0):
+def cover_layer(screen, messages, turkish, title_bottom=0, style=None):
     """The upright screen's messages in Turkish -> (BGRA picture as big as the screen, transparent where nothing is
     painted, [patch rects for the log]). Each message: its bubble's colour over its English, its Turkish in its
     letters' colour and size; a longer text gets smaller letters, then the patch grows down over the gap below, never
-    over the next message."""
+    over the next message. style: paint.Style (the chosen size, font, colours, outline)."""
     from . import paint
 
+    style = style or paint.Style()
     h, w = screen.shape[:2]
     lifted = lift(screen)
     look = lifted if lifted is not None else screen
@@ -528,8 +529,9 @@ def cover_layer(screen, messages, turkish, title_bottom=0):
     patches = []
     for k, it in enumerate(items):
         m, (tx0, ty0, tx1, ty1) = it["m"], it["tight"]
-        bg = _plain(screen, it["rect"])
-        fg = paint.ink(screen, it["tight"], bg)
+        bg_seen = _plain(screen, it["rect"])
+        fg = style.ink(paint.ink(screen, it["tight"], bg_seen))
+        bg, bg_alpha = style.fill(bg_seen)
         room = paint.room(look, it["tight"], it["bg_look"], (0, title_bottom, w, h), lab=lab)
         pad = int(max(2, min(0.3 * pitch, tx0 - room[0], ty0 - room[1])))
         right = min(room[2] - pad, tx0 + MAX_BUBBLE * w - 2 * pad, w - pad)
@@ -540,9 +542,12 @@ def cover_layer(screen, messages, turkish, title_bottom=0):
         nxt = items[k + 1]["tight"][1] - 0.6 * pitch if k + 1 < len(items) else h - pad
         weight = "semibold" if m.get("note") else "regular"
         tr = (turkish.get(m["text"]) or m["text"]).strip()
-        fnt, lines, p, fits = paint.layout(tr, width, height, pitch, weight, 0.6 if note else paint.MIN_SHARE)
+        size = pitch * style.scale          # the chosen size (100 %: the game's)
+        fnt, lines, p, fits = paint.layout(tr, width, height, size, weight,
+                                           min(0.6 / style.scale, style.min_share) if note else style.min_share, style)
         if not fits and not note:
-            fnt, lines, p, fits = paint.layout(tr, width, max(height, nxt - ty0 - pad), pitch, weight)
+            fnt, lines, p, fits = paint.layout(tr, width, max(height, nxt - ty0 - pad), size, weight, style.min_share,
+                                               style)
             if not fits:
                 keep = max(1, int((nxt - ty0 - pad) // p))
                 if keep < len(lines):
@@ -563,14 +568,16 @@ def cover_layer(screen, messages, turkish, title_bottom=0):
         x0, y0 = max(x0, room[0] + 1, 0), max(y0, room[1] + 1, it["rect"][1] - 2, it["ceiling"], title_bottom)
         x1 = min(x1, w) if tx0 + text_w > room[2] - 1 else min(x1, room[2] - 1)
         y1 = min(y1, h) if top + text_h > room[3] - 1 else min(y1, room[3] - 1)
-        fill = tuple(int(v) for v in np.clip(bg[::-1], 0, 255)) + (255,)
+        fill = tuple(int(v) for v in np.clip(bg[::-1], 0, 255)) + (bg_alpha,)
         draw.rounded_rectangle([x0 * s, y0 * s, x1 * s, y1 * s], radius=min(pad, 0.25 * pitch) * s, fill=fill)
         ink_ = tuple(int(v) for v in np.clip(fg[::-1], 0, 255)) + (255,)
+        big = style.font(fnt.size * s, weight)
+        stroke = style.stroke(fg, big.size)
         if m.get("note"):
-            paint.draw_text(draw, (x0 + pad) * s, top * s, lines, paint.font(fnt.size * s, weight), p * s, ink_, "center",
-                            (x1 - x0 - 2 * pad) * s)
+            paint.draw_text(draw, (x0 + pad) * s, top * s, lines, big, p * s, ink_, "center",
+                            (x1 - x0 - 2 * pad) * s, stroke=stroke)
         else:
-            paint.draw_text(draw, tx0 * s, top * s, lines, paint.font(fnt.size * s, weight), p * s, ink_)
+            paint.draw_text(draw, tx0 * s, top * s, lines, big, p * s, ink_, stroke=stroke)
         patches.append([int(x0), int(y0), int(x1), int(y1)])
     return paint.shrink(img), patches
 

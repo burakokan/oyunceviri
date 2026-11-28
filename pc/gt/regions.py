@@ -593,8 +593,39 @@ class RegionTranslator:
             self._send()
         threading.Thread(target=back, daemon=True).start()
 
+    def game_style(self, kind):
+        """The chosen look of the Turkish painted the game's way for a feature (cfg regions.<kind>.game)."""
+        return paint.Style((self.cfg.get("regions", {}).get(kind) or {}).get("game"))
+
+    def game_position(self, kind):
+        """cover (over the English) | below | above (a Turkish copy of the card, the English one left)."""
+        return ((self.cfg.get("regions", {}).get(kind) or {}).get("game") or {}).get("position", "cover")
+
     def restyle(self):
-        """The place setting changed: send the boxes again."""
+        """A place or look setting changed: the Turkish painted again with it, the boxes sent again."""
+        # the phone, the map card and the areas painted the game's way: again, from what they were painted from
+        st = self._phone
+        if self.phone_on() and st.get("screen") is not None and st["messages"] and self._phone_box is not None:
+            try:
+                st["layer"], st["patches"] = phone.cover_layer(st["screen"], st["messages"],
+                                                               self._phone_box.get("turkish") or {},
+                                                               style=self.game_style("gta_phone"))
+                self._phone_box = dict(self._phone_box, layer=st["layer"])
+            except Exception:  # noqa: BLE001 - painted again at the next reading
+                pass
+        last = self._map.get("painted")
+        if last is not None and self._map_box is not None:
+            try:
+                frame, card, turkish = last
+                got = gamemap.paint_card(frame, card, turkish, self.game_style("gta_map"),
+                                         self.game_position("gta_map"))
+                w, h = frame.shape[1], frame.shape[0]
+                with self._lock:
+                    self._map_box = dict(self._map_box, boxes=[paint.tv_box("gta_map", *got, w, h)] if got else [])
+            except Exception:  # noqa: BLE001
+                pass
+        for a in self._areas.values():
+            a.patch = None
         with self._lock:
             st = self._phone
             corners = st["drawn"] if self.phone_on() and st["drawn"] is not None else st["corners"]
@@ -911,7 +942,9 @@ class RegionTranslator:
         self.last["gta_phone"] = {"en": english, "tr": text, "via": " + ".join(sorted(via)) or "önbellek"}
         view = {"tr": text, "title": title, "messages": messages, "turkish": turkish}
         if on:
-            st["layer"], st["patches"] = phone.cover_layer(screen, messages, turkish)
+            st["layer"], st["patches"] = phone.cover_layer(screen, messages, turkish,
+                                                           style=self.game_style("gta_phone"))
+            st["screen"] = screen
             st["drawn"] = corners
             view["layer"] = st["layer"]
         elif self.phone_look().get("place") == "subtitle":
@@ -1112,9 +1145,10 @@ class RegionTranslator:
                 self.engine.show_extra(card.get("title_text") or "", " ".join(b["text"] for b in said),
                                        " ".join(turkish[b["text"]] for b in said), "Harita")
             return
-        got = gamemap.paint_card(frame, card, turkish)
+        got = gamemap.paint_card(frame, card, turkish, self.game_style("gta_map"), self.game_position("gta_map"))
         if got is None:
             return
+        st["painted"] = (frame, card, turkish)
         self._map_show({"en": english, "tr": text, "boxes": [paint.tv_box("gta_map", *got, w, h)]})
 
     def _translate_map(self, english, tag=False):
@@ -1319,10 +1353,22 @@ class RegionTranslator:
                      if e.strip() not in kept and not e.lstrip().startswith(("→", "->"))]
         else:
             pairs = [(a.english.replace("\n", " "), a.tr.replace("\n", " "))]
-        labels = {m.group(1): m.group(2) for m in re.finditer(r"⟦(\d+)\|([^⟧]*)⟧", a.english)}
-        en = re.sub(r"⟦\d+\|([^⟧]*)⟧", r"\1", " ".join(e for e, _ in pairs))
-        tr = re.sub(r"⟦(\d+)⟧", lambda m: labels.get(m.group(1), ""), " ".join(t for _, t in pairs))
-        got = gamemap.paint_card(snap, {"blocks": [{"kind": "body", "text": en, "rows": rows}]}, {en: tr})
+        en = " ".join(e for e, _ in pairs)
+        tr = " ".join(t for _, t in pairs)
+        # the button icons ("⟦1⟧") drawn in the Turkish as they were in the English
+        icons = {}
+        for n, png in (a.icons or {}).items():
+            pic = cv2.imdecode(np.frombuffer(base64.b64decode(png), np.uint8), cv2.IMREAD_UNCHANGED) if png else None
+            if pic is not None and pic.ndim == 3 and pic.shape[2] == 4:
+                icons[n] = pic
+        card = {"blocks": [{"kind": "body", "text": en, "rows": rows}], "icons": icons}
+        named = [a.row_rects[i] for i in sorted(keep)]
+        if named:
+            # the sender's name (and its picture beside it) belong to the card: a copy of the card has them too
+            card["title"] = (min(r[0] for r in named) - sx, min(r[1] for r in named) - sy,
+                             max(r[2] for r in named) - sx, max(r[3] for r in named) - sy)
+        got = gamemap.paint_card(snap, card, {en: tr}, self.game_style(kind), self.game_position(kind),
+                                 bounds=(-sy, self._size[1] - sy))
         if got is None:
             return None
         x, y, pic = got
