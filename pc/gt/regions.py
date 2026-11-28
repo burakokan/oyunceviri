@@ -510,6 +510,12 @@ class Area:
         # median, so it no longer jumps when one reading boxed the text a little bigger or smaller.
         self.pitches = deque(maxlen=15)
         self.skipped = ""
+        # place "game": the picture around the text when it was read, its rows (frame pixels) and their texts, and
+        # the Turkish painted the game's way over it (x, y, BGRA) once translated
+        self.snap = None
+        self.row_rects = []
+        self.row_texts = []
+        self.patch = None
 
 
 class RegionTranslator:
@@ -729,8 +735,16 @@ class RegionTranslator:
         # From the rows' own height, not the whole box / rows: the gaps between the phone's message bubbles made
         # that "row distance" up to twice too big (63 px letters on the TV).
         a.pitches.append(1.3 * statistics.median(r["rect"][3] - r["rect"][1] for r in rows))
+        # kept for painting the Turkish the game's way (place "game"): the card around the text as it was read
+        fh, fw = frame.shape[:2]
+        m = int(3 * max(r["rect"][3] - r["rect"][1] for r in rows))
+        sx, sy = max(0, rect[0] - m), max(0, rect[1] - m)
+        snap = (frame[sy:min(fh, rect[3] + m), sx:min(fw, rect[2] + m)].copy(), (sx, sy))
+        row_rects = [(x0 + r["rect"][0], y0 + r["rect"][1], x0 + r["rect"][2], y0 + r["rect"][3]) for r in rows]
+        row_texts = [" ".join(p for p in r["pieces"] if isinstance(p, str)).strip() for r in rows]
         with self._lock:
             a.english, a.icons, a.rect, a.rows, a.tr = english, icons, rect, len(rows), self._cache.get(english)
+            a.snap, a.row_rects, a.row_texts, a.patch = snap, row_rects, row_texts, None
         if a.tr is None:
             self._send()                # the old translation is gone at once
             self._todo.put((kind, english))
@@ -746,6 +760,7 @@ class RegionTranslator:
         if a.english:
             with self._lock:
                 a.english, a.tr, a.icons, a.rect, a.candidate = "", None, {}, None, ""
+                a.snap, a.patch = None, None
             self._send()
 
     def _hide_all(self):
@@ -1282,15 +1297,58 @@ class RegionTranslator:
                 "bg": a.get("bg", "#10151C"), "alpha": opacity / 100, "scale": round(max(0.4, min(2.5, scale)), 3),
                 "shadow": opacity == 0, "align": "center" if center else "left"}
 
+    def _game_patch(self, kind, a):
+        """An area's Turkish painted the game's way over its English (place "game"): a message notification keeps
+        its sender's picture and name, only the message's English is taken out and its Turkish written there in the
+        card's own letters (gamemap.paint_card) -> (x, y, BGRA) in frame pixels or None."""
+        if a.snap is None or not a.tr or not a.row_rects:
+            return None
+        snap, (sx, sy) = a.snap
+        texts = a.row_texts
+        keep = {i for i, t in enumerate(texts) if t.lstrip().startswith(("→", "->"))}
+        if kind == "phone" and len(texts) >= 2 and _NAME_LINE.match(texts[0].strip()):
+            keep.add(0)
+        rows = [(x0 - sx, y0 - sy, x1 - sx, y1 - sy) for i, (x0, y0, x1, y1) in enumerate(a.row_rects)
+                if i not in keep]
+        if not rows:
+            return None
+        kept = {texts[i].strip() for i in keep}
+        en_blocks, tr_blocks = a.english.split("\n"), a.tr.split("\n")
+        if len(en_blocks) == len(tr_blocks):
+            pairs = [(e, t) for e, t in zip(en_blocks, tr_blocks)
+                     if e.strip() not in kept and not e.lstrip().startswith(("→", "->"))]
+        else:
+            pairs = [(a.english.replace("\n", " "), a.tr.replace("\n", " "))]
+        labels = {m.group(1): m.group(2) for m in re.finditer(r"⟦(\d+)\|([^⟧]*)⟧", a.english)}
+        en = re.sub(r"⟦\d+\|([^⟧]*)⟧", r"\1", " ".join(e for e, _ in pairs))
+        tr = re.sub(r"⟦(\d+)⟧", lambda m: labels.get(m.group(1), ""), " ".join(t for _, t in pairs))
+        got = gamemap.paint_card(snap, {"blocks": [{"kind": "body", "text": en, "rows": rows}]}, {en: tr})
+        if got is None:
+            return None
+        x, y, pic = got
+        return sx + x, sy + y, pic
+
     def _send(self):
         w, h = self._size
         boxes = []
         map_view = None
+        # place "game": the Turkish painted the game's way (once per text; ~0.2 s, so not while holding the lock)
+        for kind, a in self._areas.items():
+            if a.english and a.tr and a.patch is None and self.area(kind).get("place") == "game":
+                try:
+                    a.patch = self._game_patch(kind, a) or False
+                except Exception:  # noqa: BLE001 - shown as a box instead
+                    a.patch = False
         with self._lock:
             for kind, a in self._areas.items():
-                if a.english and a.tr and a.rect and self.area(kind).get("place") != "subtitle":
-                    pitch = statistics.median(a.pitches) if a.pitches else None
-                    boxes.append(self._box(kind, a.rect, a.rows, a.tr, a.icons, w, h, pitch))
+                place = self.area(kind).get("place")
+                if not (a.english and a.tr and a.rect) or place == "subtitle":
+                    continue
+                if place == "game" and a.patch:
+                    boxes.append(paint.tv_box(kind, *a.patch, w, h))
+                    continue
+                pitch = statistics.median(a.pitches) if a.pitches else None
+                boxes.append(self._box(kind, a.rect, a.rows, a.tr, a.icons, w, h, pitch))
             phone_tr = self._phone_box["tr"] if self._phone_box is not None else ""
             if self._phone_box is not None:
                 boxes.extend(self._phone_box["boxes"])
@@ -1321,7 +1379,8 @@ class RegionTranslator:
                                            if x["id"].startswith("gta_phone")])
                 continue
             a = self._areas[b["id"]]
-            self._log(b["id"], en=a.english, tr=b["tr"], rows=b["lines"], scale=b["scale"],
+            self._log(b["id"], en=a.english, tr=a.tr or b["tr"], rows=b["lines"], scale=b["scale"],
+                      game=bool(b.get("img")),
                       box=[round(b[k], 4) for k in ("x", "y", "w", "h")],
                       pitch=round(statistics.median(a.pitches), 1) if a.pitches else None)
 

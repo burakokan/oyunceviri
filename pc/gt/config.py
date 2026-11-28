@@ -104,8 +104,8 @@ DEFAULTS = {
                  "opacity": 92, "keep_lines": True},
         "phone": {"enabled": True, "roi": [0.7707, 0.7781, 0.2293, 0.2219], "filter": "plain", "text_min": 219,
                   "bg_max": 80, "skip_menus": True, "ignore": ["STUDIO [0] SELECT [X] BACK"],
-                  # over the message itself, opaque enough to hide the English (the notification's own dark grey)
-                  "place": "cover", "offset": 5, "align": "left", "size": 92, "fg": "#FFFFFF", "bg": "#1D1F23",
+                  # painted the game's way: the sender's picture and name stay, the message in Turkish in its place
+                  "place": "game", "offset": 5, "align": "left", "size": 92, "fg": "#FFFFFF", "bg": "#1D1F23",
                   "opacity": 100, "keep_lines": True},
         "objective": {"enabled": False, "roi": [0.1748, 0.9313, 0.5924, 0.0687], "filter": "plain", "text_min": 145,
                       "bg_max": 80, "skip_menus": False,

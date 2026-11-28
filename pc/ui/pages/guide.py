@@ -212,8 +212,9 @@ class GuidePage(QWidget):
             "etiketleri kartın kendi yerinde Türkçe olur; yerin adı aynı kalır. İstersen altyazı gibi ya da "
             "kapalı.",
             "<b>Mesaj bildirimi</b>: oyunda mesaj gelince köşede (GTA 6'da sağ altta) çıkan kart. Bir kez "
-            "kartın yerini fareyle seç; sonra Türkçesi kartın üstünde, yanında, ekranın altında ya da altyazı "
-            "gibi gösterilir; yazı boyutu, renk ve kutu ayarları da orada.",
+            "kartın yerini fareyle seç. Varsayılan: oyundaki gibi, gönderenin resmi ve adı kalır, yalnız mesaj "
+            "kartın kendi yerinde Türkçe olur. İstersen kutuda, yanında, ekranın altında ya da altyazı gibi; yazı "
+            "boyutu, renk ve kutu ayarları da orada.",
             "<b>Görev hedefi</b> ve <b>görev / ipucu kutusu</b>: yerini bir kez seç, gerisi aynı.",
         ]))
         row = QHBoxLayout()

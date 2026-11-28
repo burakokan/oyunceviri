@@ -104,6 +104,23 @@ def ink(img, rect, bg):
     return np.median(pick, axis=0)
 
 
+X_EM = 0.5              # Segoe UI: a small letter ("x") is this many font sizes high
+
+
+def x_height(img, rect, bg):
+    """How high the small letters of one line of text are (px): the band of rows where most of the ink is (capitals,
+    ascenders and descenders reach out of it). None when it cannot be told."""
+    x0, y0, x1, y1 = rect
+    ink_ = np.abs(img[y0:y1, x0:x1].astype(np.float32).mean(axis=2) - float(bg.mean())) > 45
+    rows = ink_.sum(axis=1).astype(np.float32)
+    if rows.max() <= 0:
+        return None
+    band = np.flatnonzero(rows >= 0.45 * rows.max())
+    if len(band) < 3:
+        return None
+    return float(band[-1] - band[0] + 1)
+
+
 def tight(img, rect, bg):
     """The letters' own box inside a text's box (a reader's boxes reach a little past the letters)."""
     x0, y0, x1, y1 = rect

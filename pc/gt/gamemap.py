@@ -323,7 +323,13 @@ def paint_card(frame, card, turkish):
                 pitch = (centres[-1] - centres[0]) / (len(rows) - 1)
             else:
                 # a line like the description's lines: their size
-                pitch = body_pitch if b["kind"] == "sub" and body_pitch else 1.45 * (ty1 - ty0)
+                xh = paint.x_height(frame, tight, bg)
+                if b["kind"] == "sub" and body_pitch:
+                    pitch = body_pitch
+                elif xh:
+                    pitch = xh / paint.X_EM * paint.LINE_EM     # the Turkish small letters as high as the English
+                else:
+                    pitch = 1.45 * (ty1 - ty0)
             nxt = blocks[k + 1]["rows"][0][1] - 0.3 * lh if k + 1 < len(blocks) else cy1
             width = max(tx1 - tx0, room[2] - pad - tx0, inner - tx0)
             height = max(ty1 - ty0, min(room[3], nxt) - pad - ty0, 0.85 * len(rows) * pitch)

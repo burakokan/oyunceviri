@@ -39,8 +39,8 @@ PICK_HINTS = {
             "fareyle sürükle; kutu uzayabileceği için biraz geniş seç. Kutudaki bütün satırlar tek cümle gibi "
             "çevrilir ve TV'de tek kutuda, tuş simgeleriyle birlikte gösterilir.",
     "phone": "Oyunda mesaj gelince ekranın köşesinde (GTA 6'da sağ altta) çıkan bildirim kartının yerini fareyle "
-             "sürükle. Gelen her mesaj çevrilir; TV'de nerede ve nasıl görüneceğini aşağıdan seç (kartın üstünde, "
-             "yanında, ekranın altında ya da altyazı gibi).",
+             "sürükle. Gelen her mesaj çevrilir; TV'de nerede ve nasıl görüneceğini aşağıdan seç (oyundaki gibi: "
+             "resim ve ad kalır, mesaj Türkçe olur; ya da kutuda, yanında, ekranın altında, altyazı gibi).",
     "gta_phone": "Burada alan seçilmez: oyunda telefonu eline alınca program telefonu kendisi bulur (eğik tutulsa, "
                  "elde oynasa da); haritayı açınca da yer kartlarını kendisi bulur. Bulduğu telefon görüntüde yeşil "
                  "çerçeveyle gösterilir. Türkçenin nerede görüneceğini aşağıdan seç.",
@@ -239,12 +239,15 @@ class RegionPage(QWidget):
                     "Her alanın kendi ayarı var; değişiklik TV'de hemen görünür. Oyun yoksa \"TV'de örnek göster\" "
                     "ile dene.")
         self.place = QComboBox()
-        for value, label in (("cover", "İngilizcenin üstüne"), ("below", "İngilizcenin altına"),
+        for value, label in (("game", "Oyundaki gibi (kartın kendi yerinde)"), ("cover", "İngilizcenin üstüne (kutu)"),
+                             ("below", "İngilizcenin altına"),
                              ("above", "İngilizcenin üstünde (yukarıda)"), ("bottom", "Ekranın altında, ortada"),
                              ("top", "Ekranın üstünde, ortada"), ("subtitle", "Altyazı gibi")):
             self.place.addItem(label, value)
         self.place.currentIndexChanged.connect(lambda _: self._set_area("place", self.place.currentData(), True))
-        card.add(SettingRow("Nerede", "Üstüne: Türkçe kutu İngilizcenin yerine geçer. Altına / yukarıda: İngilizce "
+        card.add(SettingRow("Nerede", "Oyundaki gibi: yazının kendisi Türkçe olur; kartın rengi, gönderenin resmi "
+                            "ve adı oyundaki gibi kalır, yalnız İngilizce silinip yerine Türkçesi kartın yazısıyla "
+                            "yazılır. Üstüne: Türkçe kutu İngilizcenin yerine geçer. Altına / yukarıda: İngilizce "
                             "görünür kalır. Ekranın altı / üstü: alanın yeri ne olursa olsun sabit yerde. Altyazı "
                             "gibi: konuşma altyazısının yerinde, TV Görünümü'ndeki altyazı ayarlarıyla (mesajı "
                             "gönderenin adı renkli, başta); aşağıdaki boyut ve renkler o zaman kullanılmaz.",
