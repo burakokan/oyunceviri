@@ -208,16 +208,16 @@ class GuidePage(QWidget):
             "kalınlık, yazı ve arka plan rengi, opaklık, yazının çevresine kenar ve simgeler ayrıca ayarlanır."))
         box.addWidget(_steps([
             "<b>GTA 6 telefonu</b> (\"GTA 6 telefon ve harita\"): alan seçilmez, telefonu eline alınca program "
-            "kendisi bulur. Varsayılan: her mesajın Türkçesi telefonun üstünde, kendi balonunda, oyundaki gibi. "
-            "İstersen altyazı gibi ya da telefonun yanında (eski görünüm) gösterilir.",
-            "<b>Harita kartları</b> (aynı yerde): haritada bir yerin üstüne gelince çıkan kartın açıklaması ve "
-            "etiketleri kartın kendi yerinde Türkçe olur; yerin adı aynı kalır. İstersen altyazı gibi ya da "
-            "kapalı.",
-            "<b>Mesaj bildirimi</b>: oyunda mesaj gelince köşede (GTA 6'da sağ altta) çıkan kart. Bir kez "
-            "kartın yerini fareyle seç. Varsayılan: oyundaki gibi, gönderenin resmi ve adı kalır, yalnız mesaj "
-            "kartın kendi yerinde Türkçe olur. İstersen kutuda, yanında, ekranın altında ya da altyazı gibi; yazı "
-            "boyutu, renk ve kutu ayarları da orada.",
-            "<b>Görev hedefi</b> ve <b>görev / ipucu kutusu</b>: yerini bir kez seç, gerisi aynı.",
+            "kendisi bulur. Varsayılan: mesajlar telefonun yanında, her biri kendi hizasında bir baloncukta, "
+            "gönderenin resmi ve adıyla. İstersen telefonun üstünde (oyundaki gibi), tek panelde ya da altyazı gibi.",
+            "<b>Harita kartları</b> (aynı yerde): haritada bir yerin üstüne gelince çıkan kart. Varsayılan: "
+            "İngilizce kart kalır, hemen üstünde Türkçe kopyası çıkar (yer yoksa altında). İstersen kartın kendi "
+            "yerinde, altyazı gibi ya da kapalı.",
+            "<b>Mesaj bildirimi</b>: oyunda mesaj gelince köşede (GTA 6'da sağ altta) çıkan kart. Varsayılan: "
+            "İngilizce kart kalır, hemen üstünde gönderenin resmi ve adıyla Türkçe kopyası çıkar (yer yoksa "
+            "altında). İstersen kartın kendi yerinde, kutuda, ekranın altında ya da altyazı gibi.",
+            "<b>Görev hedefi</b> ve <b>görev / ipucu kutusu</b>: yerini bir kez seç; Türkçesi aynı şekilde "
+            "İngilizcenin üstünde (yer yoksa altında) çıkar.",
         ]))
         row = QHBoxLayout()
         go = icon_button(theme.Icon.CROP, "Ayarları aç")

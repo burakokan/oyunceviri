@@ -46,6 +46,53 @@ PICK_HINTS = {
                  "elde oynasa da); haritayı açınca da yer kartlarını kendisi bulur. Bulduğu telefon görüntüde yeşil "
                  "çerçeveyle gösterilir. Türkçenin nerede görüneceğini aşağıdan seç.",
 }
+# The choices of where the Turkish goes, and one plain sentence each (shown under the list for the chosen one)
+AREA_PLACES = (
+    ("game:above", "Oyundaki gibi, İngilizcenin üstünde (önerilen)",
+     "İngilizce kart olduğu gibi kalır; hemen üstünde onun Türkçe bir kopyası çıkar: aynı renk, aynı yazı, "
+     "gönderenin resmi ve adı, emojiler. Üstte yer yoksa altında çıkar."),
+    ("game:below", "Oyundaki gibi, İngilizcenin altında",
+     "İngilizce kalır; hemen altında Türkçe kopyası çıkar (altta yer yoksa üstünde)."),
+    ("game:cover", "Oyundaki gibi, İngilizcenin yerine",
+     "İngilizce yazı silinir, aynı yere Türkçesi kartın kendi yazısıyla yazılır; kart, resim ve ad aynen kalır."),
+    ("cover", "Kutu, İngilizcenin üstüne (örter)",
+     "Koyu bir kutu İngilizcenin üstüne gelir, Türkçe kutunun içinde."),
+    ("below", "Kutu, İngilizcenin altında", "İngilizce görünür kalır, Türkçe kutu hemen altında."),
+    ("above", "Kutu, İngilizcenin üstünde", "İngilizce görünür kalır, Türkçe kutu hemen üstünde."),
+    ("bottom", "Kutu, ekranın altında ortada", "Alan nerede olursa olsun Türkçe ekranın altında, ortada."),
+    ("top", "Kutu, ekranın üstünde ortada", "Alan nerede olursa olsun Türkçe ekranın üstünde, ortada."),
+    ("subtitle", "Altyazı gibi",
+     "Türkçe, konuşma altyazısının yerinde ve TV Görünümü'ndeki altyazı ayarlarıyla çıkar (gönderenin adı renkli, "
+     "başta)."),
+)
+PHONE_PLACES = (
+    ("bubbles", "Telefonun yanında, baloncuklarda (önerilen)",
+     "Telefonun boş tarafında her mesaj kendi hizasında bir baloncukta: gönderenin resmi ve adı, emojiler; senin "
+     "mesajların mavi. Telefon elde sallansa da kıpırdamaz."),
+    ("panel", "Telefonun yanında, tek panelde",
+     "Bütün mesajlar telefonun yanında tek bir panelde alt alta (» ile başlayanlar senin mesajların)."),
+    ("on", "Telefonun üstünde, oyundaki gibi",
+     "Her mesajın Türkçesi telefonun kendi ekranında, kendi balonunda, telefonun eğikliğinde; telefon oyunun "
+     "telefonu gibi Türkçe olur. Kaydırırken kalkar, durunca gelir; telefon elde çok sallanırsa biraz geriden gelir."),
+    ("subtitle", "Altyazı gibi",
+     "Yeni gelen mesajlar konuşma altyazısının yerinde, gönderenin adıyla (bir sohbet açılınca en çok son 3 mesaj)."),
+)
+MAP_PLACES = (
+    ("card:above", "Kartın üstünde, Türkçe kopyası (önerilen)",
+     "Haritadaki İngilizce kart kalır; hemen üstünde onun Türkçe kopyası çıkar (başlık, açıklama, etiketler, "
+     "simgeler). Üstte yer yoksa altında, iki yanda da yer yoksa kartın kendi yerinde."),
+    ("card:below", "Kartın altında, Türkçe kopyası", "İngilizce kart kalır, Türkçe kopyası hemen altında."),
+    ("card:cover", "Kartın kendi yerinde",
+     "Kartın açıklaması ve etiketleri silinir, aynı yere Türkçesi yazılır; yerin adı (başlık) aynen kalır."),
+    ("subtitle", "Altyazı gibi", "Kartın Türkçesi yerin adıyla birlikte konuşma altyazısının yerinde çıkar."),
+    ("off", "Kapalı", "Harita kartları çevrilmez."),
+)
+
+
+def _explain(choices, value):
+    return next((text for v, _, text in choices if v == value), "")
+
+
 _TOKEN_EN = re.compile(r"⟦\d+\|([^⟧]*)⟧")
 _TOKEN_TR = re.compile(r"⟦\d+⟧")
 
@@ -240,19 +287,11 @@ class RegionPage(QWidget):
                     "Her alanın kendi ayarı var; değişiklik TV'de hemen görünür. Oyun yoksa \"TV'de örnek göster\" "
                     "ile dene.")
         self.place = QComboBox()
-        for value, label in (("game", "Oyundaki gibi (kartın kendi yerinde)"), ("cover", "İngilizcenin üstüne (kutu)"),
-                             ("below", "İngilizcenin altına"),
-                             ("above", "İngilizcenin üstünde (yukarıda)"), ("bottom", "Ekranın altında, ortada"),
-                             ("top", "Ekranın üstünde, ortada"), ("subtitle", "Altyazı gibi")):
+        for value, label, _ in AREA_PLACES:
             self.place.addItem(label, value)
-        self.place.currentIndexChanged.connect(lambda _: self._set_area("place", self.place.currentData(), True))
-        card.add(SettingRow("Nerede", "Oyundaki gibi: yazının kendisi Türkçe olur; kartın rengi, gönderenin resmi "
-                            "ve adı oyundaki gibi kalır, yalnız İngilizce silinip yerine Türkçesi kartın yazısıyla "
-                            "yazılır. Üstüne: Türkçe kutu İngilizcenin yerine geçer. Altına / yukarıda: İngilizce "
-                            "görünür kalır. Ekranın altı / üstü: alanın yeri ne olursa olsun sabit yerde. Altyazı "
-                            "gibi: konuşma altyazısının yerinde, TV Görünümü'ndeki altyazı ayarlarıyla (mesajı "
-                            "gönderenin adı renkli, başta); aşağıdaki boyut ve renkler o zaman kullanılmaz.",
-                            self.place))
+        self.place.currentIndexChanged.connect(lambda _: self._set_place(self.place.currentData()))
+        self.place_row = SettingRow("Türkçe nerede", _explain(AREA_PLACES, "game:above"), self.place)
+        card.add(self.place_row)
         self.offset, self.offset_row = self._area_slider("Kenardan uzaklık", None, 0, 45, "offset", unit="%",
                                                          restyle=True)
         card.add(self.offset_row)
@@ -288,7 +327,7 @@ class RegionPage(QWidget):
         # "Oyundaki gibi": its own look settings, one set per area
         self.game_looks = {}
         for kind in ("objective", "hint", "phone"):
-            panel = GameLookPanel(self.win, kind, positions=True)
+            panel = GameLookPanel(self.win, kind, positions=False)
             panel.setVisible(False)
             card.add(panel)
             self.game_looks[kind] = panel
@@ -302,26 +341,23 @@ class RegionPage(QWidget):
 
     def _build_phone_card(self):
         card = Card("2 · GTA 6 telefonu ve haritası",
-                    "Telefonu eline alınca ekrandaki mesajlar okunur ve çevrilir; haritada bir yerin üstüne "
-                    "gelince çıkan kartın açıklaması da. Türkçenin nerede görüneceğini aşağıdan seç. Yalnız GTA 6 "
-                    "oynanırken (ya da oyun henüz tanınmadan) çalışır. Sağ altta çıkan gelen mesaj bildirimi için "
-                    "üstteki \"Mesaj bildirimi\" alanı ayrıca durur.")
+                    "Burada alan seçmen gerekmez: oyunda telefonu eline alınca ya da haritayı açınca program onları "
+                    "kendisi bulur, okur ve çevirir. Aşağıda ikisi için ayrı ayrı Türkçenin nerede çıkacağını seç; "
+                    "seçtiğin şeyin ne yaptığı listenin altında yazar, görünüm ayarları (boyut, yazı tipi, renk) da "
+                    "hemen altında açılır. Yalnız GTA 6'da (ya da oyun henüz tanınmadan) çalışır. Sağ altta çıkan "
+                    "mesaj bildirimi için üstteki \"Mesaj bildirimi\" düğmesine bas.")
+        card.add(QLabel("<b>Telefon</b>"))
         self.phone_toggle = Toggle(True)
         self.phone_toggle.toggled.connect(lambda v: self._set_phone("enabled", v))
         card.add(SettingRow("Telefonu çevir", "Kapalıyken telefon aranmaz.", self.phone_toggle))
         self.phone_place = QComboBox()
-        for value, label in (("on", "Telefonun üstünde (oyundaki gibi)"), ("subtitle", "Altyazı gibi"),
-                             ("bubbles", "Yanında, baloncuklarda (eski)"), ("panel", "Yanında, tek panelde (eski)")):
+        for value, label, _ in PHONE_PLACES:
             self.phone_place.addItem(label, value)
         self.phone_place.currentIndexChanged.connect(
             lambda _: self._set_phone("place", self.phone_place.currentData()))
-        card.add(SettingRow("Telefon mesajları nerede",
-                            "Telefonun üstünde: her mesajın Türkçesi kendi balonunda, balonun renginde ve telefonun "
-                            "eğikliğinde; kaydırırken kalkar, durunca gelir (telefon elde çok sallanırsa Türkçe biraz "
-                            "geriden gelir). Altyazı gibi: yeni mesajlar konuşma altyazısının yerinde, altyazı "
-                            "ayarlarıyla, gönderenin adıyla (en çok son 3 mesaj). Yanında: telefonun boş tarafında; "
-                            "baloncuklarda her mesaj kendi hizasında, tek panelde alt alta. Görünüm ayarları "
-                            "seçtiğine göre hemen altta.", self.phone_place))
+        self.phone_place_row = SettingRow("Telefon mesajları nerede", _explain(PHONE_PLACES, "bubbles"),
+                                          self.phone_place)
+        card.add(self.phone_place_row)
         self.phone_game_title = QLabel("<b>Telefonun üstündeki Türkçe</b>")
         card.add(self.phone_game_title)
         self.phone_game = GameLookPanel(self.win, "gta_phone", positions=False)
@@ -344,20 +380,17 @@ class RegionPage(QWidget):
         card.add(opacity_row)
         self.phone_beside = [self.phone_beside_title, size_row, fg_row, bg_row, opacity_row]
         card.add(Divider())
+        card.add(QLabel("<b>Harita</b> — imleci haritada bir dükkânın, bankanın ya da görevin üstüne getirince "
+                        "çıkan kart (harita kımıldarken kalkar, durunca ~1 sn'de gelir)"))
         self.map_place = QComboBox()
-        for value, label in (("card", "Kartın üstünde (oyundaki gibi)"), ("subtitle", "Altyazı gibi"),
-                             ("off", "Kapalı")):
+        for value, label, _ in MAP_PLACES:
             self.map_place.addItem(label, value)
         self.map_place.currentIndexChanged.connect(lambda _: self._set_map(self.map_place.currentData()))
-        card.add(SettingRow("Harita kartları",
-                            "Haritada imleci bir dükkânın, bankanın ya da görevin üstüne getirince çıkan kart. "
-                            "Kartın üstünde: açıklama ve etiketler (\"GÜVENLİK\", \"DÜŞÜK\") kartın kendi yerinde, "
-                            "kartın yazısıyla; yerin adı (başlık) olduğu gibi kalır. Altyazı gibi: yerin adıyla "
-                            "birlikte konuşma altyazısının yerinde. Harita kımıldarken kalkar, durunca ~1 sn'de "
-                            "gelir.", self.map_place))
+        self.map_place_row = SettingRow("Harita kartları nerede", _explain(MAP_PLACES, "card:above"), self.map_place)
+        card.add(self.map_place_row)
         self.map_game_title = QLabel("<b>Harita kartındaki Türkçe</b>")
         card.add(self.map_game_title)
-        self.map_game = GameLookPanel(self.win, "gta_map", positions=True)
+        self.map_game = GameLookPanel(self.win, "gta_map", positions=False)
         card.add(self.map_game)
         card.add(Divider())
         self.phone_status = QLabel("Durum: —")
@@ -398,30 +431,45 @@ class RegionPage(QWidget):
         self.win.persist_config(("regions", "gta_phone", key))
         self.win.regions.restyle()
         if key == "place":
+            self._explain_row(self.phone_place_row, PHONE_PLACES, value)
             self._show_phone_looks()
         if key == "enabled":
             self._show_phone_status()
 
     def _set_map(self, value):
-        """GTA 6's map cards: on the card / as a subtitle / off, kept at once."""
+        """GTA 6's map cards: a Turkish copy over / under the card, on the card, as a subtitle, off; kept at once."""
         if self._syncing:
             return
         look = self.cfg.setdefault("regions", {}).setdefault("gta_map", {})
         look["enabled"] = value != "off"
-        if value != "off":
+        if value.startswith("card:"):
+            look["place"] = "card"
+            look.setdefault("game", {})["position"] = value.split(":", 1)[1]
+            self.win.persist_config(("regions", "gta_map", "game"))
+        elif value != "off":
             look["place"] = value
         self.win.persist_config(("regions", "gta_map", "enabled"))
         self.win.persist_config(("regions", "gta_map", "place"))
+        self._explain_row(self.map_place_row, MAP_PLACES, value)
+        self.win.regions.restyle()
         self._show_phone_looks()
+
+    def _map_value(self):
+        look = self.win.regions.map_look()
+        if not look.get("enabled", True):
+            return "off"
+        if look.get("place", "card") == "card":
+            return "card:" + ((look.get("game") or {}).get("position") or "cover")
+        return look.get("place")
 
     def _sync_phone_card(self):
         look = self.win.regions.phone_look()
         self._syncing = True            # showing the saved values, not changing them
-        map_look = self.win.regions.map_look()
-        self.map_place.setCurrentIndex(max(0, self.map_place.findData(
-            map_look.get("place", "card") if map_look.get("enabled", True) else "off")))
+        self.map_place.setCurrentIndex(max(0, self.map_place.findData(self._map_value())))
+        self._explain_row(self.map_place_row, MAP_PLACES, self._map_value())
         self.phone_toggle.setChecked(bool(look.get("enabled")))
-        self.phone_place.setCurrentIndex(max(0, self.phone_place.findData(look.get("place", "on"))))
+        self.phone_place.setCurrentIndex(max(0, self.phone_place.findData(look.get("place", "bubbles"))))
+        self._explain_row(self.phone_place_row, PHONE_PLACES, look.get("place", "bubbles"))
         for slider, key in ((self.phone_size, "size"), (self.phone_opacity, "opacity")):
             slider.setValue(int(look[key]))
             slider.value_label.setText(f"{int(look[key])}{slider.unit}")
@@ -435,7 +483,7 @@ class RegionPage(QWidget):
 
     def _show_phone_looks(self):
         """Only the look settings of the chosen places are shown."""
-        place = self.win.regions.phone_look().get("place", "on")
+        place = self.win.regions.phone_look().get("place", "bubbles")
         self.phone_game_title.setVisible(place == "on")
         self.phone_game.setVisible(place == "on")
         for w in self.phone_beside:
@@ -514,7 +562,8 @@ class RegionPage(QWidget):
             self._syncing = True            # showing the saved values, not changing them
             self.area_toggle.setChecked(bool(a.get("enabled")))
             self.filter.setCurrentIndex(max(0, self.filter.findData(a["filter"])))
-            self.place.setCurrentIndex(max(0, self.place.findData(a["place"])))
+            self.place.setCurrentIndex(max(0, self.place.findData(self._place_value(a))))
+            self._explain_row(self.place_row, AREA_PLACES, self._place_value(a))
             self.align.setCurrentIndex(max(0, self.align.findData(a["align"])))
             for slider, key in ((self.text_min, "text_min"), (self.bg_max, "bg_max"), (self.offset, "offset"),
                                 (self.size, "size"), (self.opacity, "opacity")):
@@ -537,6 +586,39 @@ class RegionPage(QWidget):
         self._area_cfg(self.area)["enabled"] = on
         self.win.persist_config(("regions", self.area, "enabled"))
         self.area_status.setText("Durum: " + ("açık" if on and self.current_roi() else "kapalı"))
+
+    @staticmethod
+    def _place_value(a):
+        """An area's place as the list has it ("game:above": the game's way, over the English)."""
+        if a.get("place") == "game":
+            return "game:" + ((a.get("game") or {}).get("position") or "cover")
+        return a.get("place", "cover")
+
+    @staticmethod
+    def _explain_row(row, choices, value):
+        """The sentence under a list: what the chosen place does."""
+        label = getattr(row, "desc_label", None)
+        if label is None:
+            label = next((w for w in row.findChildren(QLabel) if w.objectName() == "muted"), None)
+            row.desc_label = label
+        if label is not None:
+            label.setText(_explain(choices, value))
+
+    def _set_place(self, value):
+        """An area's place chosen: the game's way (with over / under / instead of the English) or a box / subtitle."""
+        if self._syncing or self.area == "subtitle":
+            return
+        a = self._area_cfg(self.area)
+        if value.startswith("game:"):
+            a["place"] = "game"
+            a.setdefault("game", {})["position"] = value.split(":", 1)[1]
+            self.win.persist_config(("regions", self.area, "game"))
+        else:
+            a["place"] = value
+        self.win.persist_config(("regions", self.area, "place"))
+        self._explain_row(self.place_row, AREA_PLACES, value)
+        self._show_rows_for_settings(a)
+        self.win.regions.restyle()
 
     def _set_area(self, key, value, restyle=False):
         """An area setting changed: kept at once (like the area itself), the TV gets the new look right away."""

@@ -90,7 +90,7 @@ PHONE_SAME = 88         # % alike: a new reading of what is shown (letters read 
 # place: "on" - every message's Turkish painted over its English on the phone itself (gt/paint.py), like the game's
 # own phone; "bubbles" - beside the phone, every message at its own height in the phone's colours; "panel" - one panel
 # of text beside the phone. size / fg / bg / opacity: the look beside the phone.
-PHONE_LOOK = {"enabled": True, "place": "on", "size": 100, "fg": "#FFFFFF", "bg": "#10151C", "opacity": 61,
+PHONE_LOOK = {"enabled": True, "place": "bubbles", "size": 100, "fg": "#FFFFFF", "bg": "#10151C", "opacity": 61,
               "bubbles": True}
 # GTA 6's map (gt/gamemap.py): a colour check this often while GTA 6 runs; while the map is open, looked at more often
 # and read when the picture has not changed for MAP_SETTLE s (the cursor stopped on a place)
@@ -846,7 +846,7 @@ class RegionTranslator:
 
     def phone_on(self):
         """The Turkish is painted on the phone itself (not beside it)."""
-        return self.phone_look().get("place", "on") == "on"
+        return self.phone_look().get("place", "bubbles") == "on"
 
     def phone_active(self):
         """On, and the game is GTA 6 (or not known yet): another game's light, upright panel full of text is not
@@ -1049,7 +1049,7 @@ class RegionTranslator:
         grows down with the text, smaller letters when it does not fit the phone's height)."""
         w, h = self._size
         look = self.phone_look()
-        place = look.get("place", "on")
+        place = look.get("place", "bubbles")
         if place == "subtitle":
             return dict(view, boxes=[])     # the messages went to the subtitles
         if place == "on":
@@ -1132,7 +1132,9 @@ class RegionTranslator:
         st = self._map
         now = time.monotonic()
         opened = False
-        if gamemap.pink_tab(frame) is not None or gamemap.hints_maybe(frame):
+        if self._phone.get("open"):
+            opened = False                  # the phone in the hand: not the map (its chats have map buttons too)
+        elif gamemap.pink_tab(frame) is not None or gamemap.hints_maybe(frame):
             if reader is None:
                 if self._map_reader is None:
                     self._map_reader = gamemap.MapReader()     # ~1 s, the first time a pink tab is seen
@@ -1414,8 +1416,14 @@ class RegionTranslator:
             # the sender's name (and its picture beside it) belong to the card: a copy of the card has them too
             card["title"] = (min(r[0] for r in named) - sx, min(r[1] for r in named) - sy,
                              max(r[2] for r in named) - sx, max(r[3] for r in named) - sy)
+        avoid = None
+        if kind == "objective":
+            # the objective's copy must not cover the subtitles over it
+            fw, fh = self._size
+            rx, ry, rw, rh = self.cfg.get("roi_builtin") or self.cfg.get("roi") or [0, 0, 0, 0]
+            avoid = (rx * fw - sx, ry * fh - sy, (rx + rw) * fw - sx, (ry + rh) * fh - sy)
         got = gamemap.paint_card(snap, card, {en: tr}, self.game_style(kind), self.game_position(kind),
-                                 bounds=(-sy, self._size[1] - sy))
+                                 bounds=(-sy, self._size[1] - sy), avoid=avoid)
         if got is None:
             return None
         x, y, pic = got

@@ -20,7 +20,8 @@ BAR = 0.09              # the tab bar's height (share of the picture)
 MIN_SCORE = 0.8
 TAB_BAND = 0.12         # the tab bar's words stand in this top share of the picture
 HINTS = (0.80, 0.64, 0.99, 0.995)     # x0, y0, x1, y1: where the map's button hints stand
-_HINT_WORDS = ("RECENTER", "SETDESTINATION", "ADDMARKER", "2DVIEW", "3DVIEW", "REMOVEDESTINATION")
+# Only the map has these: "SET DESTINATION" alone is also under the phone's chat with a place in it
+_HINT_WORDS = ("RECENTER", "ADDMARKER", "2DVIEW", "3DVIEW")
 _LOWER = re.compile(r"[a-z]")
 _TOKENS = re.compile(r"⟦\d+(?:\|[^⟧]*)?⟧")
 _LETTERS = re.compile(r"[A-Za-z]")
@@ -288,7 +289,9 @@ def find_card(reader, frame):
             a0, b0, a1, b1 = ln["rect"]
             if _caps(ln["text"]) and 0 <= y0 - b1 <= 3.2 * lh and abs(a0 - x0) <= 3.5 * lh and a1 > x0:
                 p["title"], p["title_text"] = ln["rect"], ln["text"]
-    bodies = [p for p in paras if not p["price"] and (p["title"] is not None or len(p["rows"]) >= 2)]
+    # a card always has its title in capitals over the description ("LEROY'S", "MEET DRE'QUAN"): sentences without
+    # one are something else on the screen (a list's description, a help box), not translated as a card
+    bodies = [p for p in paras if not p["price"] and p["title"] is not None]
     if not bodies:
         return None
     body = max(bodies, key=lambda p: sum(r[2] - r[0] for r in p["rows"]))
@@ -342,7 +345,7 @@ def _after_icon(frame, rect, bg, lh):
         return rect
     return x0 + int(cols[gaps[0] + 1]) - 2, y0, x1, y1
 
-def paint_card(frame, card, turkish, style=None, where="cover", bounds=None):
+def paint_card(frame, card, turkish, style=None, where="cover", bounds=None, avoid=None):
     """The card's texts in Turkish over the English -> (x, y, BGRA) in frame pixels, or None. The English letters are
     taken out of the picture (filled in from the card around them: the card is see-through, the map shows through
     it) and the Turkish is written there, in the card's letters' colour; the rest of the card stays the game's own.
@@ -463,13 +466,14 @@ def paint_card(frame, card, turkish, style=None, where="cover", bounds=None):
         paint.draw_text(draw, x * s, y * s, lines, big, p * s, ink_, icons=icons, img=img,
                         stroke=style.stroke(fg, big.size))
     if where in ("below", "above"):
-        got = _card_copy(frame, card, texts, erased, (cx0, cy0), ends, lh, where, bounds, style, icons)
+        got = _card_copy(frame, card, texts, erased, (cx0, cy0), ends, lh, where, bounds, style, icons, avoid)
         if got is not None:
             return got
     return paint.cut(cx0, cy0, paint.shrink(img))
 
 
-def _card_copy(frame, card, texts, erased, origin, ends, lh, where, bounds=None, style=None, icons=None):
+def _card_copy(frame, card, texts, erased, origin, ends, lh, where, bounds=None, style=None, icons=None,
+               avoid=None):
     """A Turkish copy of the card, under or over the English card -> (x, y, BGRA). Not a cut-out of the picture (the
     map under a see-through card would show twice): a clean card in the card's colour, a little see-through like the
     game's, with only the card's own drawings taken over (its title, numbers, icons, a sender's picture: whatever stands
@@ -536,14 +540,22 @@ def _card_copy(frame, card, texts, erased, origin, ends, lh, where, bounds=None,
     gap = int(0.25 * lh)
     top, bottom = bounds if bounds is not None else (0, h)
     below, above = y1 + gap, y0 - gap - ch
-    y = below if where == "below" else above
-    if y + ch > bottom:
-        y = above                       # no room under it: over it
-    if y < top:
-        if below + ch > bottom:
-            return None                 # no room on either side: the Turkish goes over the English instead
-        y = below
-    return x0, int(y), copy
+
+    def fits(y):
+        # on the screen, and not over what must stay readable (avoid: the subtitles, for an objective under them)
+        if y < top or y + ch > bottom:
+            return False
+        if avoid is not None:
+            a0, b0, a1, b1 = avoid
+            if min(x1, a1) > max(x0, a0) and min(y + ch, b1) > max(y, b0):
+                return False
+        return True
+
+    first, second = (below, above) if where == "below" else (above, below)
+    for y in (first, second):           # the chosen side, then the other one
+        if fits(y):
+            return x0, int(y), copy
+    return None                         # no room on either side: the Turkish goes over the English instead
 
 def _key(text):
     return "".join(ch for ch in text.casefold() if ch.isalnum())

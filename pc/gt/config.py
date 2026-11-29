@@ -100,24 +100,27 @@ DEFAULTS = {
         # notifications bottom right (Turkish at the top, faint box), the objective under the subtitles (off).
         "hint": {"enabled": True, "roi": [0.0096, 0.2313, 0.2443, 0.3094], "filter": "dark_box", "text_min": 178,
                  "bg_max": 73, "skip_menus": True, "ignore": [],
-                 "place": "below", "offset": 8, "align": "left", "size": 101, "fg": "#FFFFFF", "bg": "#10151C",
-                 "opacity": 92, "keep_lines": True},
+                 "place": "game", "offset": 8, "align": "left", "size": 101, "fg": "#FFFFFF", "bg": "#10151C",
+                 "opacity": 92, "keep_lines": True, "game": {"position": "above"}},
         "phone": {"enabled": True, "roi": [0.7707, 0.7781, 0.2293, 0.2219], "filter": "plain", "text_min": 219,
                   "bg_max": 80, "skip_menus": True, "ignore": ["STUDIO [0] SELECT [X] BACK"],
-                  # painted the game's way: the sender's picture and name stay, the message in Turkish in its place
+                  # the game's way: a Turkish copy of the card (the sender's picture and name too) over the English
+                  # one, under it when there is no room over it
                   "place": "game", "offset": 5, "align": "left", "size": 92, "fg": "#FFFFFF", "bg": "#1D1F23",
-                  "opacity": 100, "keep_lines": True},
+                  "opacity": 100, "keep_lines": True, "game": {"position": "above"}},
         "objective": {"enabled": False, "roi": [0.1748, 0.9313, 0.5924, 0.0687], "filter": "plain", "text_min": 145,
                       "bg_max": 80, "skip_menus": False,
                       "ignore": ["STOW LONGARMS [0] TAKE AMMO PACK (0)", "STOW LONGARMS", "REMOVE", "REMO", "BD",
                                  "GD"],
-                      "place": "top", "offset": 8, "align": "center", "size": 85, "fg": "#FFFFFF",
-                      "bg": "#000000", "opacity": 34, "keep_lines": True},
-        # GTA 6's phone, found by itself (no area): its messages in Turkish painted on the phone on the TV (place "on")
+                      "place": "game", "offset": 8, "align": "center", "size": 85, "fg": "#FFFFFF",
+                      "bg": "#000000", "opacity": 34, "keep_lines": True, "game": {"position": "above"}},
+        # GTA 6's phone, found by itself (no area): its messages in Turkish beside the phone, every message in a
+        # bubble at its own height, with the senders' pictures (place "bubbles")
         "gta_phone": {"enabled": True, "size": 100, "fg": "#FFFFFF", "bg": "#10151C", "opacity": 61, "bubbles": True,
-                      "place": "on"},
-        # GTA 6's map: a place's card (description, tags) in Turkish over the English (gt/gamemap.py)
-        "gta_map": {"enabled": True},
+                      "place": "bubbles"},
+        # GTA 6's map: a place's card (description, tags) as a Turkish copy of the card over the English one, under
+        # it when there is no room over it (gt/gamemap.py)
+        "gta_map": {"enabled": True, "place": "card", "game": {"position": "above"}},
     },
     # Lines that are not in a game pack: smart (DeepL + Qwen + OPUS-MT, best of them) | deepl | groq |
     # gemma (Gemma 4 E2B on this PC) | local (OPUS-MT). deadline_ms: the longest wait for an online answer.
@@ -129,6 +132,9 @@ DEFAULTS = {
     # building: unfinished packs continue by themselves when the app starts
     "gemini": {"key": "", "model": "gemini-3.5-flash-lite", "building": False},
     "minimize_to_tray": True,
+    # The settings' layout revision: when it is older than LOOK_REV, the settings below are put back to their
+    # defaults once (every updater gets the new way of showing the phone, the map and the areas), see load()
+    "look_rev": 0,
     # In-place updates from GitHub Releases: auto = look for a new version at start and every hour and tell the
     # user (never downloaded or installed without the user's click, so the app never restarts during a game).
     # token: a read-only GitHub token, only needed if the repository is private again (stays on this PC).
@@ -163,10 +169,39 @@ def _diff(cfg, base):
     return out
 
 
+# 1 (1.2.0): the GTA 6 phone beside the phone in bubbles, map cards and the areas as a Turkish copy over the English
+# (under it when there is no room), all of them on.
+LOOK_REV = 1
+_RESET = [("regions", "gta_phone", "enabled"), ("regions", "gta_phone", "place"),
+          ("regions", "gta_map", "enabled"), ("regions", "gta_map", "place"), ("regions", "gta_map", "game", "position"),
+          ("regions", "phone", "enabled"), ("regions", "phone", "place"), ("regions", "phone", "game", "position"),
+          ("regions", "hint", "enabled"), ("regions", "hint", "place"), ("regions", "hint", "game", "position"),
+          ("regions", "objective", "place"), ("regions", "objective", "game", "position")]
+
+
 def load():
     cfg = copy.deepcopy(DEFAULTS)
+    saved = {}
     if CONFIG_PATH.exists():
-        _merge(cfg, json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+        saved = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    if int(saved.get("look_rev", 0)) < LOOK_REV:
+        # once: the user's own choices for these go, the new defaults apply (the rest of the settings stay)
+        for path in _RESET:
+            d = saved
+            for k in path[:-1]:
+                d = d.get(k) if isinstance(d, dict) else None
+                if d is None:
+                    break
+            if isinstance(d, dict):
+                d.pop(path[-1], None)
+        saved["look_rev"] = LOOK_REV
+        _merge(cfg, saved)
+        try:
+            save(cfg)
+        except OSError:
+            pass
+        return cfg
+    _merge(cfg, saved)
     return cfg
 
 
