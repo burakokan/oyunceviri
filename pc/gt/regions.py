@@ -1731,9 +1731,9 @@ class RegionTranslator:
             card["title"] = (min(r[0] for r in named) - sx, min(r[1] for r in named) - sy,
                              max(r[2] for r in named) - sx, max(r[3] for r in named) - sy)
             if kind == "phone" and card.get("edges") and is_bubble(allr, snap):
-                # the name's whole line, to the bubble's edge: the read ticks of a sent message too
-                t = card["title"]
-                card["title"] = (t[0], t[1], max(t[2], int(card["edges"][1] - 0.4 * lh)), t[3])
+                # the name's whole line is copied, to the bubble's edge: the read ticks of a sent message too (the
+                # letters' colour still from the name alone: an app's blue icon on that line made the name pale)
+                card["title_to"] = int(card["edges"][1] - 0.4 * lh)
         avoid = None
         if kind == "objective":
             # the objective's copy must not cover the subtitles over it

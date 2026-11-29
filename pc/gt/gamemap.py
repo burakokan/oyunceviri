@@ -646,7 +646,7 @@ def _plain_own(frame, card, card_bg, region, rect):
     if title is not None:
         ink_ = paint.ink(frame, paint.tight(frame, title, card_bg), card_bg).astype(np.float32)
         a0, b0 = max(int(title[0]) - 2, x0), max(int(title[1]) - 2, y0)
-        a1, b1 = min(int(title[2]) + 2, x1), min(int(title[3]) + 2, y1)
+        a1, b1 = min(max(int(title[2]), int(card.get("title_to") or 0)) + 2, x1), min(int(title[3]) + 2, y1)
         d = ink_ - card_bg
         if a1 > a0 and b1 > b0 and float(d @ d) > 900:
             px = frame[b0:b1, a0:a1].astype(np.float32) - card_bg
