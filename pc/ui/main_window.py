@@ -154,6 +154,7 @@ class MainWindow(QMainWindow):
 
         self.bridge.status.connect(self.on_status)
         self.bridge.clients.connect(self.on_clients)
+        self.bridge.tv_style.connect(self._keep_tv_style)
         self.bridge.rp_status.connect(self.on_rp_status)
         self.bridge.tv_progress.connect(self._tv_progress)
         self.bridge.tv_found.connect(self._tv_found)
@@ -326,6 +327,13 @@ class MainWindow(QMainWindow):
         if not self._dirty:
             self._dirty = True
             self.save_bar.show()
+
+    def _keep_tv_style(self, style):
+        """The TV's own look as it last told it (text size, colours, place): kept in the settings, so it can be
+        exported and seen without the TV."""
+        if isinstance(style, dict) and style != self.cfg.get("tv_style_seen"):
+            self.cfg["tv_style_seen"] = dict(style)
+            self.persist_config("tv_style_seen")
 
     def persist_config(self, *paths):
         """Internal state that is kept at once (found TV address, chosen subtitle area, PS5 link, game choice…):

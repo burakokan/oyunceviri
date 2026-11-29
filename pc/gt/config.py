@@ -19,10 +19,10 @@ DEFAULTS = {
     # install reads the usual bottom-centre subtitle place at once; "Altyazı Alanı" changes it)
     "roi": [0.1312, 0.7531, 0.7478, 0.2469],
     # ...and of the PS5 picture with built-in Remote Play (no window frame around it)
-    "roi_builtin": [0.1221, 0.6719, 0.7752, 0.2531],
+    "roi_builtin": [0.123, 0.6793, 0.7541, 0.2631],
     # A pixel counts as subtitle text if it is bright and colorless (white text)
-    "text_v_min": 200,
-    "text_s_max": 60,
+    "text_v_min": 120,
+    "text_s_max": 149,
     "text_detect": "ai",        # "ai": the trained subtitle letter finder; "threshold": brightness / colour limits
     "text_box": False,          # the game's own subtitle background is on: read the letters against it
     # How many consecutive frames must read the same before a line is shown
@@ -104,12 +104,12 @@ DEFAULTS = {
                  # a box under the English with the button icons, its letters as big as the English ones (a longer
                  # Turkish text takes more lines)
                  "place": "below", "offset": 8, "align": "left", "size": 100, "fg": "#FFFFFF", "bg": "#10151C",
-                 "opacity": 92, "keep_lines": False, "game": {"position": "above"}},
+                 "opacity": 92, "keep_lines": False, "game": {"position": "below"}},
         "phone": {"enabled": True, "roi": [0.7707, 0.745, 0.2293, 0.255], "filter": "plain", "text_min": 219,
                   "bg_max": 80, "skip_menus": True, "ignore": ["STUDIO [0] SELECT [X] BACK"],
                   # the game's way: a Turkish copy of the card (the sender's picture and name too) over the English
                   # one, under it when there is no room over it
-                  "place": "game", "offset": 5, "align": "left", "size": 92, "fg": "#FFFFFF", "bg": "#1D1F23",
+                  "place": "game", "offset": 5, "align": "left", "size": 71, "fg": "#FFFFFF", "bg": "#1D1F23",
                   "opacity": 100, "keep_lines": True, "game": {"position": "above"}},
         "objective": {"enabled": False, "roi": [0.1748, 0.9313, 0.5924, 0.0687], "filter": "plain", "text_min": 145,
                       "bg_max": 80, "skip_menus": False,
@@ -129,7 +129,7 @@ DEFAULTS = {
     # gemma (Gemma 4 E2B on this PC) | local (OPUS-MT). deadline_ms: the longest wait for an online answer.
     # fallback: the model used when no online answer comes in time / no internet: nmt (OPUS-MT or quickmt,
     # see "translator") | gemma (Gemma 4 E2B on this PC)
-    "mt": {"engine": "smart", "deadline_ms": 500, "fallback": "nmt"},
+    "mt": {"engine": "smart", "deadline_ms": 500, "fallback": "gemma"},
     "online": {"deepl_key": "", "groq_key": ""},
     # Pack builder: the user's own Gemini API key (stays on this PC) and model
     # building: unfinished packs continue by themselves when the app starts
@@ -175,7 +175,10 @@ def _diff(cfg, base):
 # 1 (1.2.0): the GTA 6 phone beside the phone in bubbles, map cards and the areas as a Turkish copy over the English
 # (under it when there is no room), all of them on.
 # 2: the hint box back to a box under the English with its icons, letters as big as the English ones.
-LOOK_REV = 2
+# 3 (1.2.0): the owner's own settings for everyone (subtitle area, letter limits, hint / message look, Gemma 4 as the
+# backup translator) and the owner's TV look (OWNER_TV_STYLE), sent to the TV when it connects - any TV app, also a
+# Samsung / LG one that is not installed again.
+LOOK_REV = 3
 _RESETS = {
     1: [("regions", "gta_phone", "enabled"), ("regions", "gta_phone", "place"),
         ("regions", "gta_map", "enabled"), ("regions", "gta_map", "place"), ("regions", "gta_map", "game", "position"),
@@ -183,7 +186,13 @@ _RESETS = {
         ("regions", "hint", "enabled"), ("regions", "hint", "place"), ("regions", "hint", "game", "position"),
         ("regions", "objective", "place"), ("regions", "objective", "game", "position")],
     2: [("regions", "hint", "place"), ("regions", "hint", "keep_lines"), ("regions", "hint", "size")],
+    3: [("roi_builtin",), ("text_v_min",), ("text_s_max",), ("regions", "hint", "game", "position"),
+        ("regions", "phone", "size"), ("mt", "fallback")],
 }
+# The owner's TV look (the TV app's Style: text size, font, colours, outline, box, place, timing)
+OWNER_TV_STYLE = {}
+# Given once with a revision: the TV look goes to the TV when it next connects (main_window: tv_style_pending)
+_PUSH = {3: lambda: {"tv_style_pending": dict(OWNER_TV_STYLE)} if OWNER_TV_STYLE else {}}
 
 
 def load():
@@ -202,6 +211,9 @@ def load():
                     break
             if isinstance(d, dict):
                 d.pop(path[-1], None)
+        for r, give in sorted(_PUSH.items()):
+            if r > rev:
+                saved.update(give())
         saved["look_rev"] = LOOK_REV
         _merge(cfg, saved)
         try:

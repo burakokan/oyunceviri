@@ -36,6 +36,7 @@ from . import gamemap, paint, phone
 from .config import ROOT
 from .screen import group
 from .tracker import normalize
+from .version import parse as version_of
 
 KINDS = {
     "hint": {"label": "Görev / ipucu kutusu",
@@ -185,6 +186,12 @@ def box_shape(kind, english):
     elif kind == "objective" and words < 2:
         return "kısa yazı"
     return ""
+
+
+# TV apps that draw pictures ("img" boxes: the game-style copies, the phone painted on, map cards): the Android TV app
+# from 1.5, the Samsung / LG web app from 1.7. An older one (a Samsung TV whose app was not installed again) draws
+# nothing for them: it gets text boxes and subtitle lines instead.
+PICTURES_FROM = {"app": "1.5", "web": "1.7"}
 
 
 def is_bubble(rects, img=None):
@@ -712,6 +719,18 @@ class RegionTranslator:
 
     def area(self, kind):
         return area_cfg(self.cfg, kind)
+
+    def pictures_ok(self):
+        """Every connected TV app draws pictures (PICTURES_FROM); no TV connected: yes."""
+        try:
+            clients = self.server.snapshot()
+        except Exception:  # noqa: BLE001 - no server (tests)
+            return True
+        for c in clients:
+            v = str(c.get("version") or "")
+            if v and v != "?" and version_of(v) < version_of(PICTURES_FROM["web" if "-web" in v else "app"]):
+                return False
+        return True
 
     def preview(self, kind, seconds=8):
         """A sample box on the TV at the chosen place (no game needed)."""
@@ -1275,6 +1294,8 @@ class RegionTranslator:
         w, h = self._size
         look = self.phone_look()
         place = look.get("place", "bubbles")
+        if place == "on" and not self.pictures_ok():
+            place = "bubbles"               # a TV app that draws no pictures: the messages beside the phone
         if place == "subtitle":
             return dict(view, boxes=[])     # the messages went to the subtitles
         if place == "on":
@@ -1406,8 +1427,9 @@ class RegionTranslator:
         text = "\n".join(turkish[b["text"]] for b in card["blocks"])
         self.last["gta_map"] = {"en": english, "tr": text, "via": " + ".join(sorted(via)) or "önbellek"}
         self.on_status("gta_map", f"Çevrildi · {self.last['gta_map']['via']}")
-        if self.map_look().get("place") == "subtitle":
-            # as a subtitle line: the place's name as the speaker, its description (and the lines over it)
+        if self.map_look().get("place") == "subtitle" or not self.pictures_ok():
+            # as a subtitle line: the place's name as the speaker, its description (and the lines over it); also
+            # for a TV app that draws no pictures
             if english != st.get("lined") and self.engine is not None:
                 st["lined"] = english
                 said = sorted((b for b in card["blocks"] if b["kind"] != "tag"), key=lambda b: b["rows"][0][1])
@@ -1578,6 +1600,9 @@ class RegionTranslator:
         x0, y0, x1, y1 = rect
         bw, bh = x1 - x0, y1 - y0
         place = a.get("place", "cover")
+        if place == "game":
+            # the game's way, for a TV app that draws no pictures: a box where the copy would have gone
+            place = (a.get("game") or {}).get("position", "cover")
         gap = int(0.012 * h)
         roi = a.get("roi") or [0, 0, 1, 1]
         center = a.get("align") == "center"
@@ -1770,9 +1795,11 @@ class RegionTranslator:
         w, h = self._size
         boxes = []
         map_view = None
+        pictures = self.pictures_ok()
         # place "game": the Turkish painted the game's way (once per text; ~0.2 s, so not while holding the lock)
         for kind, a in self._areas.items():
-            if a.english and a.tr and a.patch is None and self.area(kind).get("place") == "game":
+            if (pictures and a.english and a.tr and a.patch is None
+                    and self.area(kind).get("place") == "game"):
                 try:
                     a.patch = self._game_patch(kind, a) or False
                 except Exception:  # noqa: BLE001 - shown as a box instead
@@ -1783,7 +1810,7 @@ class RegionTranslator:
                 if not (a.english and a.tr and a.rect) or place == "subtitle":
                     continue
                 mx, my = a.moved_by
-                if place == "game" and a.patch:
+                if place == "game" and a.patch and pictures:
                     px, py, pic = a.patch
                     boxes.append(paint.tv_box(kind, px + mx, py + my, pic, w, h))
                     continue
