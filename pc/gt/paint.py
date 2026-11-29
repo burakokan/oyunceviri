@@ -251,6 +251,59 @@ def fill_rect(img, rect, colour, alpha, feather=3):
     return out
 
 
+def graphics(img, rect, bg, ink_bgr, row_h=None):
+    """Pictures in a line of text: emoji, icons, a small photo -> [(x0, y0, x1, y1)] left to right, in img pixels.
+    The letters and their soft edges are mixes of the background and the letters' colour (on the line between the
+    two colours); a picture's colours are off that line (yellow, red, a face), or it is much taller than the letters."""
+    x0, y0, x1, y1 = (int(round(v)) for v in rect)
+    crop = img[y0:y1, x0:x1].astype(np.float32)
+    if crop.size == 0:
+        return []
+    row_h = row_h or (y1 - y0)
+    a = np.asarray(bg, np.float32)
+    d = np.asarray(ink_bgr, np.float32) - a
+    t = np.clip(((crop - a) @ d) / max(float(d @ d), 1.0), 0, 1)
+    off = np.linalg.norm(crop - (a + t[..., None] * d), axis=2)       # how far from the background-letters line
+    mask = (off > 45).astype(np.uint8)
+    mask = cv2.dilate(mask, np.ones((3, 3), np.uint8))
+    n, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    boxes = []
+    for i in range(1, n):
+        bx, by, bw, bh, area = stats[i]
+        if bh >= 0.55 * row_h and area >= 25 and bw <= 1.8 * row_h:     # about square: not a coloured word
+            boxes.append([bx, by, bx + bw, by + bh])
+    boxes.sort()
+    merged = []
+    for b in boxes:                     # the parts of one picture (an emoji's eyes and mouth) as one
+        if merged and b[0] - merged[-1][2] <= 0.25 * row_h:
+            m = merged[-1]
+            m[1], m[2], m[3] = min(m[1], b[1]), max(m[2], b[2]), max(m[3], b[3])
+        else:
+            merged.append(b)
+    return [(x0 + b[0], y0 + b[1], x0 + b[2], y0 + b[3]) for b in merged
+            if 0.55 * row_h <= b[2] - b[0] <= 1.9 * row_h]
+
+
+def insert_token(text, token, frac):
+    """A picture's token put into a line's text at the share `frac` of its width (at the nearest gap between
+    words; at the start / end when it stands there)."""
+    words = text.split()
+    if not words or frac >= 0.92:
+        return (text + " " + token).strip()
+    if frac <= 0.06:
+        return token + " " + text
+    at, best = 0, 9.9
+    total = max(1, len(text))
+    pos = 0
+    for i in range(len(words) + 1):
+        f = pos / total
+        if abs(f - frac) < best:
+            best, at = abs(f - frac), i
+        if i < len(words):
+            pos += len(words[i]) + 1
+    return " ".join(words[:at] + [token] + words[at:])
+
+
 def icon_cut(img, rect, bg):
     """An icon cut out of the picture with its background made see-through (a card's "🃏") -> BGRA."""
     x0, y0, x1, y1 = (int(round(v)) for v in rect)

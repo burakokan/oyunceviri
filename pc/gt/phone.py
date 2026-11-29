@@ -16,6 +16,8 @@ import re
 import cv2
 import numpy as np
 
+from . import paint
+
 SCALE_W = 480           # px: the frame is searched at this width
 WARP = (300, 600)       # the screen's picture for telling it from blinds / doors
 SCREEN = (420, 840)     # the screen's picture that is read
@@ -262,12 +264,15 @@ LIST_HEADERS = {"suggested", "messages", "contacts", "recent", "favorites", "fav
 _NOT_LATIN = re.compile("[^\x00-\u024f\u2013-\u201f\u2026\u20ac\u00a3$]+")
 
 
-def read_screen(reader, screen):
+def read_screen(reader, screen, pictures=None):
     """The upright screen -> (chat title or None, [{"text", "mine", "sender", "rect", "bg", "note"}]) top to bottom.
     mine: a blue bubble, the player's own text (light blue: sent; dark blue: a reply to choose). rect: the message's
     text (x0, y0, x1, y1) on the upright screen; bg: its bubble's colour ("#rrggbb"); note: a short centred line with
-    no bubble around it ("New message", a time)."""
+    no bubble around it ("New message", a time). The pictures in a message (emoji, icons) stand in its text as
+    "⟦1|•⟧" (numbered within the message), cut out in "icons" {n: BGRA}; "avatar": the sender's picture beside it
+    (BGRA or None). pictures: a dict that gets the chat's own picture (the contact's, in the title bar) as "title"."""
     h, w = screen.shape[:2]
+    original = screen
     # at night / in a dark room / under the sun's glare the letters stand out little: spread over the range of grey
     lifted = lift(screen)
     if lifted is not None:
@@ -319,10 +324,23 @@ def read_screen(reader, screen):
         sender = None
         if not mine and len(rows_) >= 2 and (listing or _is_sender(lab, rows_[0])):
             sender, rows_ = _text(rows_[0]), rows_[1:]
+        # the pictures in the message's lines (emoji, icons): cut out, a token where they stand
+        brect = _union([r["rect"] for r in rows_], w, h)
+        bg_bgr = _plain(original, brect)
+        ink_bgr = paint.ink(original, paint.tight(original, brect, bg_bgr), bg_bgr)
+        icons, parts = {}, []
+        for r in rows_:
+            t, (rx0, ry0, rx1, ry1) = _text(r), r["rect"]
+            for g in paint.graphics(original, r["rect"], bg_bgr, ink_bgr, ry1 - ry0):
+                n = str(len(icons) + 1)
+                icons[n] = _picture(original, g, bg_bgr)
+                t = paint.insert_token(t, f"⟦{n}|•⟧", ((g[0] + g[2]) / 2 - rx0) / max(1, rx1 - rx0))
+            parts.append(t)
         # a piece of an icon read as a mark in front of the text (")Swamp Meditation Spot")
-        text = " ".join(_text(r) for r in rows_).lstrip(")]}|>•·-–—_~ ")
-        # an icon read as a Chinese / Japanese sign by the general reader ("白 Standard Ryde")
-        text = " ".join(_NOT_LATIN.sub(" ", text).split())
+        text = " ".join(parts).lstrip(")]}|>•·-–—_~ ")
+        # an icon read as a Chinese / Japanese sign by the general reader ("白 Standard Ryde") - not the tokens
+        text = " ".join(" ".join(x if _TOKEN.fullmatch(x) else _NOT_LATIN.sub(" ", x) for x in _TOKEN.split(text))
+                        .split())
         if sum(ch.isalpha() for ch in text) >= 2:
             x0 = min(r["rect"][0] for r in b["rows"])
             x1 = max(r["rect"][2] for r in b["rows"])
@@ -333,10 +351,78 @@ def read_screen(reader, screen):
             out.append({"text": text, "mine": bool(mine), "sender": sender, "rect": (int(x0), int(y0), int(x1), int(y1)),
                         "bg": "#%02X%02X%02X" % (int(bgr[2]), int(bgr[1]), int(bgr[0])), "note": bool(note),
                         "rows": [tuple(int(v) for v in r["rect"]) for r in rows_],
-                        "sender_row": tuple(int(v) for v in b["rows"][0]["rect"]) if sender else None})
+                        "sender_row": tuple(int(v) for v in b["rows"][0]["rect"]) if sender else None,
+                        "icons": icons, "avatar": None if mine else _avatar(original, b["rows"][0]["rect"])})
     if out and out[0]["text"][:1].islower():
         out = out[1:]       # the end of a message scrolled up under the title bar ("it")
+    if pictures is not None and title:
+        # the contact's picture in the title bar (top right of the chat)
+        pic = _blob(original, (int(0.72 * w), 0, w, int(0.09 * h)), 0.022 * h, 0.09 * h)
+        if pic is not None:
+            pictures["title"] = pic
     return title, out
+
+
+_TOKEN = re.compile(r"(⟦\d+(?:\|[^⟧]*)?⟧)")
+
+
+def _picture(img, rect, bg):
+    """A picture cut out of the screen, see-through where it is the bubble's colour -> BGRA."""
+    from . import paint
+    x0, y0, x1, y1 = rect
+    m = 1
+    return paint.icon_cut(img, (max(0, x0 - m), max(0, y0 - m), min(img.shape[1], x1 + m),
+                                min(img.shape[0], y1 + m)), bg)
+
+
+def _blob(img, area, lo, hi):
+    """The biggest roughly square picture (a profile photo) in an area of the screen -> BGRA with a round edge, or
+    None. lo / hi: its smallest / biggest size in px."""
+    x0, y0, x1, y1 = (int(v) for v in area)
+    crop = img[max(0, y0):max(0, y1), max(0, x0):max(0, x1)]
+    if crop.size == 0:
+        return None
+    bg = np.median(crop.reshape(-1, 3), axis=0).astype(np.float32)
+    mask = (np.abs(crop.astype(np.float32) - bg).max(axis=2) > 40).astype(np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    n, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    best = None
+    for i in range(1, n):
+        bx, by, bw, bh, area_ = stats[i]
+        if lo <= bw <= hi and lo <= bh <= hi and 0.7 <= bw / max(1, bh) <= 1.4 and area_ >= 0.45 * bw * bh:
+            if best is None or bw * bh > best[2] * best[3]:
+                best = (bx, by, bw, bh)
+    if best is None:
+        return None
+    bx, by, bw, bh = best
+    pic = crop[by:by + bh, bx:bx + bw]
+    alpha = np.zeros((bh, bw), np.uint8)
+    cv2.ellipse(alpha, (bw // 2, bh // 2), (bw // 2, bh // 2), 0, 0, 360, 255, -1, cv2.LINE_AA)
+    return np.dstack([pic, alpha])
+
+
+def _avatar(img, first_row):
+    """The sender's picture left of a message (a group chat, the chat list) -> BGRA or None."""
+    x0, y0, x1, y1 = first_row
+    lh = y1 - y0
+    return _blob(img, (x0 - 3.4 * lh, y0 - 0.7 * lh, x0 - 2, y0 + 2.6 * lh), 0.55 * lh, 3.4 * lh)
+
+
+def png_b64(bgra, height=64):
+    """A picture for the TV: at most `height` px high, PNG, base64."""
+    import base64
+    if bgra is None or bgra.size == 0:
+        return ""
+    if bgra.shape[0] > height:
+        bgra = cv2.resize(bgra, (max(1, int(bgra.shape[1] * height / bgra.shape[0])), height),
+                          interpolation=cv2.INTER_AREA)
+    ok, data = cv2.imencode(".png", bgra)
+    return base64.b64encode(data.tobytes()).decode("ascii") if ok else ""
+
+
+def plain(text):
+    """The text without its picture tokens."""
+    return " ".join(_TOKEN.sub(" ", text).split())
 
 
 def _is_sender(lab, row):
@@ -354,15 +440,32 @@ def _is_sender(lab, row):
     return float(np.hypot(a, b)) > 12          # names 18-28, dark grey message text 2-4
 
 
-def panel_text(title, messages, turkish):
-    """What the TV panel shows: the chat's name, then every message (its Turkish) on its own line, the sender's name
-    in front in a group chat."""
-    lines = [title] if title else []
-    for m in messages:
+def panel_text(title, messages, turkish, pictures=None):
+    """What the TV panel shows: the chat's name (its picture before it), then every message (its Turkish) on its own
+    line, the sender's picture and name in front in a group chat, its emoji / icons in it. -> (text, {n: base64 PNG})
+    with "⟦n⟧" for the pictures. Without pictures: the text alone (as before)."""
+    icons = {}
+    lines = []
+    if title:
+        pic = (pictures or {}).get("title")
+        if pic is not None:
+            icons["1"] = png_b64(pic)
+        lines.append(("⟦1⟧ " if pic is not None else "") + title)
+    for i, m in enumerate(messages, 1):
         tr = (turkish.get(m["text"]) or m["text"]).strip()
+        # this message's pictures: "⟦n⟧" -> "⟦i0n⟧", unique in the panel
+        for n, pic in (m.get("icons") or {}).items():
+            icons[f"{i}0{n}"] = png_b64(pic)
+        tr = re.sub(r"⟦(\d+)⟧", lambda mm: f"⟦{i}0{mm.group(1)}⟧", tr)
+        if m.get("avatar") is not None:
+            icons[f"{i}00"] = png_b64(m["avatar"])
+            tr = f"⟦{i}00⟧ " + tr
         name = f"{m['sender']}: " if m.get("sender") else ""
         lines.append(("» " if m["mine"] else "• ") + name + tr)
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    if pictures is None:
+        return "\n".join(" ".join(_TOKEN.sub(" ", line).split()) for line in text.split("\n"))
+    return text, icons
 
 
 def panel_place(corners, w, h, width=0.34):
@@ -389,7 +492,7 @@ def _screen_to_frame(corners):
     return cv2.getPerspectiveTransform(np.float32([[0, 0], [sw, 0], [sw, sh], [0, sh]]), np.float32(corners))
 
 
-def bubble_boxes(title, messages, turkish, corners, w, h, look):
+def bubble_boxes(title, messages, turkish, corners, w, h, look, pictures=None):
     """The phone shown on the TV as chat bubbles beside it (TV "regions" boxes, coordinates as fractions of the
     picture): every message's Turkish at the height of its message on the phone, theirs light, the player's blue and
     moved toward the phone side, short centred lines ("New message") and the chat's name as dark labels. A bubble may
@@ -404,13 +507,20 @@ def bubble_boxes(title, messages, turkish, corners, w, h, look):
     items = []
     top = max(0.04 * h, float(corners[:, 1].min()))
     if title:
-        items.append({"kind": "label", "text": title, "y": top})
+        pic = (pictures or {}).get("title")
+        items.append({"kind": "label", "text": ("⟦0⟧ " if pic is not None else "") + title, "y": top,
+                      "icons": {"0": png_b64(pic)} if pic is not None else {}})
     for m in messages:
         x_a, y_a, x_b, _ = m["rect"]
         y = float(cv2.perspectiveTransform(np.float32([[[(x_a + x_b) / 2, y_a]]]), to_frame)[0, 0, 1]) - 0.2 * line
         tr = (turkish.get(m["text"]) or m["text"]).strip()
         if m.get("sender"):
             tr = f"{m['sender']}: {tr}"
+        # the sender's picture in front, the message's own pictures (emoji, icons) where they stand
+        icons = {n: png_b64(pic) for n, pic in (m.get("icons") or {}).items()}
+        if m.get("avatar") is not None:
+            icons["0"] = png_b64(m["avatar"])
+            tr = "⟦0⟧ " + tr
         if m.get("note"):
             kind = "label"
         elif m["mine"]:
@@ -418,7 +528,7 @@ def bubble_boxes(title, messages, turkish, corners, w, h, look):
             kind = "reply" if dark else "sent"
         else:
             kind = "theirs"
-        items.append({"kind": kind, "text": tr, "y": y})
+        items.append({"kind": kind, "text": tr, "y": y, "icons": icons})
     # top to bottom, a line apart at least (the letters on the TV can be bigger than on the phone)
     prev = None
     for it in items:
@@ -442,7 +552,8 @@ def bubble_boxes(title, messages, turkish, corners, w, h, look):
             bg, fg = BUBBLE_SENT if it["kind"] == "sent" else BUBBLE_REPLY
             bx, bw, mw, align = x0 + 0.18 * pw, line, 0.82 * pw, "left"
         boxes.append({"id": f"gta_phone_{i}", "x": bx / w, "y": y / h, "w": bw / w, "h": line / h, "mw": mw / w,
-                      "mh": room / h, "lines": 1, "tr": it["text"], "icons": {}, "fg": fg, "bg": bg, "alpha": alpha,
+                      "mh": room / h, "lines": 1, "tr": it["text"], "icons": it.get("icons") or {}, "fg": fg,
+                      "bg": bg, "alpha": alpha,
                       "scale": 1.0, "shadow": False, "align": align})
     return boxes
 
@@ -542,18 +653,22 @@ def cover_layer(screen, messages, turkish, title_bottom=0, style=None):
         nxt = items[k + 1]["tight"][1] - 0.6 * pitch if k + 1 < len(items) else h - pad
         weight = "semibold" if m.get("note") else "regular"
         tr = (turkish.get(m["text"]) or m["text"]).strip()
+        icons = m.get("icons") or {}
+        if not style.icons:
+            tr, icons = plain(tr), {}
         size = pitch * style.scale          # the chosen size (100 %: the game's)
         fnt, lines, p, fits = paint.layout(tr, width, height, size, weight,
-                                           min(0.6 / style.scale, style.min_share) if note else style.min_share, style)
+                                           min(0.6 / style.scale, style.min_share) if note else style.min_share, style,
+                                           icons)
         if not fits and not note:
             fnt, lines, p, fits = paint.layout(tr, width, max(height, nxt - ty0 - pad), size, weight, style.min_share,
-                                               style)
+                                               style, icons)
             if not fits:
                 keep = max(1, int((nxt - ty0 - pad) // p))
                 if keep < len(lines):
                     lines = lines[:keep]
                     lines[-1] = lines[-1].rstrip(" ,.") + "…"
-        text_w = max(fnt.getlength(line) for line in lines)
+        text_w = max(paint.text_len(fnt, line, icons) for line in lines)
         text_h = len(lines) * p
         # the Turkish lines centred on the English ones when they take less room, from the same top when more
         top = ty0 + (ty1 - ty0) / 2 - text_h / 2 if text_h <= (ty1 - ty0) + 0.4 * p else ty0 - 0.2 * p
@@ -575,9 +690,9 @@ def cover_layer(screen, messages, turkish, title_bottom=0, style=None):
         stroke = style.stroke(fg, big.size)
         if m.get("note"):
             paint.draw_text(draw, (x0 + pad) * s, top * s, lines, big, p * s, ink_, "center",
-                            (x1 - x0 - 2 * pad) * s, stroke=stroke)
+                            (x1 - x0 - 2 * pad) * s, icons=icons, img=img, stroke=stroke)
         else:
-            paint.draw_text(draw, tx0 * s, top * s, lines, big, p * s, ink_, stroke=stroke)
+            paint.draw_text(draw, tx0 * s, top * s, lines, big, p * s, ink_, icons=icons, img=img, stroke=stroke)
         patches.append([int(x0), int(y0), int(x1), int(y1)])
     return paint.shrink(img), patches
 

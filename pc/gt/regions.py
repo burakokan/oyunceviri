@@ -301,6 +301,14 @@ def find_icons(row_bgr):
     return sorted(out, key=lambda c: c[0])
 
 
+def _colourful(row_bgr, icon):
+    """An icon in strong colours (an emoji), not a button's white / grey disc."""
+    x0, y0, x1, y1, filled = icon
+    hsv = cv2.cvtColor(row_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    inside = filled > 0
+    return bool(inside.any()) and float(np.median(hsv[..., 1][inside])) > 90
+
+
 def icon_png(row_bgr, icon):
     """The icon's picture, transparent around the shape -> base64 PNG."""
     x0, y0, x1, y1, filled = icon
@@ -396,7 +404,20 @@ class AreaReader:
                 if y0 <= cy <= y1:
                     icons.append(icon)
         spans = [(x0 + i[0], x0 + i[2]) for i in icons]
-        items = [(s0, {"icon": icon_png(row, i), "label": self._label(row, i)}) for (s0, _), i in zip(spans, icons)]
+        # a button (GTA: a white disc with a dark "L3") gets its name; a colourful one is a picture (an emoji): "•"
+        items = [(s0, {"icon": icon_png(row, i), "label": "•" if _colourful(row, i) else self._label(row, i)})
+                 for (s0, _), i in zip(spans, icons)]
+        # pictures in the text (emoji in a message, an icon): colours off the text's own two colours
+        bg = paint.background(crop, rect)
+        ink_ = paint.ink(crop, paint.tight(crop, rect, bg), bg)
+        for g in paint.graphics(crop, rect, bg, ink_, y1 - y0):
+            if any(min(g[2], b) - max(g[0], a) > 0 for a, b in spans):
+                continue                    # a button icon found above
+            pic = paint.icon_cut(crop, g, bg)
+            ok, data = cv2.imencode(".png", pic)
+            if ok:
+                spans.append((g[0], g[2]))
+                items.append((g[0], {"icon": base64.b64encode(data.tobytes()).decode("ascii"), "label": "•"}))
         for bx0, by0, bx1, by1 in boxes:
             bh = by1 - by0
             parts = [(bx0, bx1)]
@@ -739,6 +760,18 @@ class RegionTranslator:
             self._reader = AreaReader()
         rows = self._reader.read(crop, self.area(kind))
         english, icons, _ = compose(rows, KINDS[kind]["paragraph"])
+        if kind == "phone" and english:
+            # a message notification: the sender's picture left of its texts, in front of the first line (the sender)
+            ok_rows = [r for r in rows if r.get("ok", True)]
+            if ok_rows:
+                fx0 = min(r["rect"][0] for r in ok_rows)
+                fy0 = min(r["rect"][1] for r in ok_rows)
+                lh = statistics.median(r["rect"][3] - r["rect"][1] for r in ok_rows)
+                pic = phone._blob(crop, (fx0 - 3.2 * lh, fy0 - 0.8 * lh, fx0 - 2, fy0 + 2.6 * lh), 0.9 * lh, 3.4 * lh)
+                if pic is not None:
+                    n = str(max([int(k) for k in icons] + [0]) + 1)
+                    icons[n] = phone.png_b64(pic)
+                    english = f"⟦{n}|•⟧ " + english
         kept, skipped = keep_reading(self.area(kind), english, KINDS[kind]["paragraph"])
         self._note(kind, crop, rows, "" if kept else skipped)
         if skipped and english != a.skipped:
@@ -900,7 +933,8 @@ class RegionTranslator:
             if self._phone_reader is None:
                 self._phone_reader = AreaReader()   # ~1 s, the first time the phone is up
             reader = self._phone_reader
-        title, messages = phone.read_screen(reader, screen)
+        pictures = {}                       # the chat's picture (the contact's, in the title bar)
+        title, messages = phone.read_screen(reader, screen, pictures)
         english = "\n".join(m["text"] for m in messages)
         if not english:
             if on and self._phone_box is not None:
@@ -940,7 +974,7 @@ class RegionTranslator:
         st.update(english=english, title=title, messages=messages)
         text = phone.panel_text(title, messages, turkish)
         self.last["gta_phone"] = {"en": english, "tr": text, "via": " + ".join(sorted(via)) or "önbellek"}
-        view = {"tr": text, "title": title, "messages": messages, "turkish": turkish}
+        view = {"tr": text, "title": title, "messages": messages, "turkish": turkish, "pictures": pictures}
         if on:
             st["layer"], st["patches"] = phone.cover_layer(screen, messages, turkish,
                                                            style=self.game_style("gta_phone"))
@@ -969,7 +1003,9 @@ class RegionTranslator:
                 speaker = m["sender"]
             else:
                 speaker = "Sen" if m["mine"] else (title or "")
-            self.engine.show_extra(speaker, m["text"], (turkish.get(m["text"]) or m["text"]).strip(), "Telefon")
+            # (a subtitle line has no pictures: emoji / icons left out)
+            self.engine.show_extra(speaker, phone.plain(m["text"]), phone.plain(turkish.get(m["text"]) or m["text"]),
+                                   "Telefon")
 
     def _phone_show(self, view):
         """What the TV shows for the phone now (None: nothing)."""
@@ -1021,12 +1057,18 @@ class RegionTranslator:
             return dict(view, boxes=[paint.tv_box("gta_phone", *got, w, h)] if got else [])
         if place == "bubbles" and view.get("messages"):
             return dict(view, boxes=phone.bubble_boxes(view.get("title"), view["messages"], view.get("turkish") or {},
-                                                       corners, w, h, look))
+                                                       corners, w, h, look, view.get("pictures") or {}))
         x0, y0, pw, ph = phone.panel_place(corners, w, h)
         line = 0.034 * h * max(0.5, min(2.0, float(look.get("size", 100)) / 100))
         opacity = max(0, min(100, int(look.get("opacity", 90))))
+        # the panel's text with the pictures (the chat's and the senders' pictures, emoji) where they stand
+        if view.get("messages"):
+            text, icons = phone.panel_text(view.get("title"), view["messages"], view.get("turkish") or {},
+                                           view.get("pictures") or {})
+        else:
+            text, icons = view["tr"], {}
         return dict(view, boxes=[{"id": "gta_phone", "x": x0 / w, "y": y0 / h, "w": pw / w, "h": line / h,
-                                  "mw": pw / w, "mh": ph / h, "lines": 1, "tr": view["tr"], "icons": {},
+                                  "mw": pw / w, "mh": ph / h, "lines": 1, "tr": text, "icons": icons,
                                   "fg": look.get("fg", "#FFFFFF"), "bg": look.get("bg", "#10151C"),
                                   "alpha": opacity / 100, "scale": 1.0, "shadow": opacity == 0, "align": "left"}])
 
@@ -1208,9 +1250,10 @@ class RegionTranslator:
         out, via = [], set()
         for i, block in enumerate(blocks):
             # a message notification's sender ("Lucia", "Scooter Bros") and its "→ Jason" line stay as they are
-            if kind == "phone" and ((i == 0 and len(blocks) > 1 and _NAME_LINE.match(block.strip()))
-                                    or block.lstrip().startswith(("→", "->"))):
-                out.append(block)
+            words = TOKEN.sub(" ", block).strip()
+            if kind == "phone" and ((i == 0 and len(blocks) > 1 and _NAME_LINE.match(words))
+                                    or words.startswith(("→", "->"))):
+                out.append(TOKEN.sub(lambda m: f"⟦{m.group(1)}⟧", block))     # its picture as the Turkish has it
                 continue
             tr, used = self._translate_block(kind, block)
             out.append(tr)
@@ -1267,8 +1310,10 @@ class RegionTranslator:
         sender: "Lucia") as the speaker's name; button icons as their names ("L3")."""
         if self.engine is None:
             return
-        labels = {m.group(1): m.group(2) for m in re.finditer(r"⟦(\d+)\|([^⟧]*)⟧", english)}
-        en_plain = re.sub(r"⟦\d+\|([^⟧]*)⟧", r"\1", english)
+        # button icons as their names ("L3"); pictures (emoji, a sender's photo: "•") left out
+        labels = {m.group(1): ("" if m.group(2) == "•" else m.group(2))
+                  for m in re.finditer(r"⟦(\d+)\|([^⟧]*)⟧", english)}
+        en_plain = re.sub(r"⟦\d+\|([^⟧]*)⟧", lambda m: "" if m.group(1) == "•" else m.group(1), english)
         tr_plain = re.sub(r"⟦(\d+)⟧", lambda m: labels.get(m.group(1), ""), tr)
         en_lines = [x for x in en_plain.split("\n") if x.strip() and not x.lstrip().startswith(("→", "->"))]
         tr_lines = [x for x in tr_plain.split("\n") if x.strip() and not x.lstrip().startswith(("→", "->"))]
@@ -1277,7 +1322,7 @@ class RegionTranslator:
         if (kind == "phone" and len(en_lines) >= 2 and len(tr_lines) == len(en_lines) and len(first.split()) <= 4
                 and first[:1].isupper() and not first.endswith((".", "?", "!", ","))):
             speaker, en_lines, tr_lines = first, en_lines[1:], tr_lines[1:]
-        self.engine.show_extra(speaker, " ".join(x.strip() for x in en_lines), " ".join(x.strip() for x in tr_lines),
+        self.engine.show_extra(speaker, " ".join(" ".join(en_lines).split()), " ".join(" ".join(tr_lines).split()),
                                KINDS[kind]["label"])
 
     # ---- TV ----
@@ -1346,11 +1391,12 @@ class RegionTranslator:
                 if i not in keep]
         if not rows:
             return None
-        kept = {texts[i].strip() for i in keep}
+        kept = {TOKEN.sub(" ", texts[i]).strip() for i in keep}
         en_blocks, tr_blocks = a.english.split("\n"), a.tr.split("\n")
         if len(en_blocks) == len(tr_blocks):
             pairs = [(e, t) for e, t in zip(en_blocks, tr_blocks)
-                     if e.strip() not in kept and not e.lstrip().startswith(("→", "->"))]
+                     if " ".join(TOKEN.sub(" ", e).split()) not in kept
+                     and not TOKEN.sub(" ", e).strip().startswith(("→", "->"))]
         else:
             pairs = [(a.english.replace("\n", " "), a.tr.replace("\n", " "))]
         en = " ".join(e for e, _ in pairs)
