@@ -501,33 +501,28 @@ def _card_copy(frame, card, texts, erased, origin, ends, lh, where, bounds=None,
     cx0, cy0 = origin
     rows = [r for b in card["blocks"] for r in b["rows"]]
     rects = rows + ([card["title"]] if card.get("title") else [])
-    pad = 0.45 * lh
-    x0 = min([r[0] for r in rects] + [e[0] for e in ends]) - pad
-    y0 = min(r[1] for r in rects) - pad
-    x1 = max([r[2] for r in rects] + [e[2] for e in ends]) + pad
-    y1 = max(r[3] for r in rects) + pad
-    # the card itself: the patch of the card's colour around its texts (the holes of its letters, icons and a
-    # sender's picture closed), looked for a little around the texts; not the map or scene beside it
+    # The card is a rectangle a little bigger than its texts. Its left and right edges: walked out from the texts
+    # along the card's colour until it changes (the card's edge); a notification's card reaches further left, where
+    # its sender's picture stands (card["left_room"]). Over and under the texts: the card's margins.
     card_bg = np.median([paint.background(frame, r, pad=3) for r in rows], axis=0).astype(np.float32)
-    # (dark water on the map is near the card's colour: the patch may not run further than a card's margins;
-    # card["left_room"]: more on the left, where a notification has its sender's picture)
-    wx0, wy0 = max(0, int(x0 - card.get("left_room", 0.9) * lh)), max(0, int(y0 - 0.6 * lh))
-    wx1, wy1 = min(w, int(x1 + 0.9 * lh)), min(h, int(y1 + 0.6 * lh))
-    near = (np.abs(frame[wy0:wy1, wx0:wx1].astype(np.float32) - card_bg).max(axis=2) < 30).astype(np.uint8)
-    k = max(3, int(0.6 * lh)) | 1
-    near = cv2.morphologyEx(near, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(near, 4)
-    fx, fy = int((rows[0][0] + rows[0][2]) / 2) - wx0, int((rows[0][1] + rows[0][3]) / 2) - wy0
-    fx, fy = min(max(fx, 0), near.shape[1] - 1), min(max(fy, 0), near.shape[0] - 1)
-    lab = labels[fy, fx]
-    if lab > 0:
-        bx, by, bw, bh = stats[lab, :4]
-        x0, y0 = min(x0, wx0 + bx), min(y0, wy0 + by)
-        x1, y1 = max(x1, wx0 + bx + bw), max(y1, wy0 + by + bh)
+    ux0, uy0 = min(r[0] for r in rects), min(r[1] for r in rects)
+    ux1, uy1 = max([r[2] for r in rects] + [e[2] for e in ends]), max(r[3] for r in rects)
+    body = max((b for b in card["blocks"] if b["kind"] != "tag"), key=lambda b: len(b["rows"]),
+               default=card["blocks"][0])
+    brect = (min(r[0] for r in body["rows"]), min(r[1] for r in body["rows"]), max(r[2] for r in body["rows"]),
+             max(r[3] for r in body["rows"]))
+    reach = paint.room(frame, paint.tight(frame, brect, card_bg), card_bg,
+                       (max(0, int(ux0 - 2.6 * lh)), 0, min(w, int(ux1 + 3 * lh)), h))
+    if card.get("left_room"):
+        x0 = ux0 - card["left_room"] * lh
+    else:
+        x0 = min(ux0 - 0.2 * lh, reach[0])
+    x1 = max(ux1 + 0.2 * lh, reach[2])
+    y0, y1 = uy0 - 0.7 * lh, uy1 + 0.5 * lh
     x0, y0, x1, y1 = (int(round(v)) for v in (x0, y0, x1, y1))
     x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
     ch, cw = y1 - y0, x1 - x0
-    # the card's own drawings: what stands out clearly from its colour (not the faint map under it)
+    # the card's own drawings: what stands out clearly from its colour (its title, an icon, a sender's picture)
     region = frame[y0:y1, x0:x1].astype(np.float32)
     own = np.clip((np.abs(region - card_bg).max(axis=2) - 55) * 8, 0, 255)
     for e0, f0, e1, f1 in erased:       # the English that is translated: left out
@@ -535,13 +530,13 @@ def _card_copy(frame, card, texts, erased, origin, ends, lh, where, bounds=None,
     k = own[..., None] / 255
     copy = np.zeros((ch, cw, 4), np.uint8)
     copy[..., :3] = np.clip(region * k + card_bg * (1 - k), 0, 255).astype(np.uint8)
-    copy[..., 3] = np.maximum(235, own).astype(np.uint8)        # a little see-through, like the game's card
+    copy[..., 3] = 255          # a box of its own: nothing of the map or scene behind shows through
     # A Turkish text longer than its English: rows of the card's colour put in under that text (whatever is under
     # it on the card moves down with them), so the letters keep their size
     moved, shifts = 0, []
     plain_row = np.zeros((1, cw, 4), np.uint8)
     plain_row[..., :3] = np.clip(card_bg, 0, 255).astype(np.uint8)
-    plain_row[..., 3] = 235
+    plain_row[..., 3] = 255
     order = sorted(texts, key=lambda t: t[8])
     for i, t in enumerate(order):
         x, y, lines, size, weight, p, ink_, fg, bottom = t
@@ -549,7 +544,7 @@ def _card_copy(frame, card, texts, erased, origin, ends, lh, where, bounds=None,
         shifts.append((t, moved))
         if need > 0:
             last = i == len(order) - 1
-            at = ch + moved - int(pad) if last else int(bottom + moved - y0)
+            at = ch + moved - int(0.45 * lh) if last else int(bottom + moved - y0)
             at = min(copy.shape[0], max(0, at))
             copy = np.concatenate([copy[:at], np.repeat(plain_row, need, axis=0), copy[at:]], axis=0)
             moved += need

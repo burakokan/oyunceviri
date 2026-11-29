@@ -687,10 +687,13 @@ class RegionTranslator:
             if frame is None:
                 continue
             self._size = (frame.shape[1], frame.shape[0])
+            # the map or another page of the pause menu open: the areas are for the game, not for the menu (a map
+            # card reaching into the hint box's area was read there: "done." -> "Tamamdır.")
+            paused = bool(self._map.get("open")) or gamemap.pink_tab(frame) is not None
             for kind in KINDS:
                 # the phone in the hand: its screen goes to the chat bubbles; the corner where a message pops up is
                 # not read meanwhile (the held phone often reaches into it)
-                if kind not in kinds or (kind == "phone" and self._phone.get("read")):
+                if kind not in kinds or paused or (kind == "phone" and self._phone.get("read")):
                     self._hide(kind)
                     continue
                 try:
