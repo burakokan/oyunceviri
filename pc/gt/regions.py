@@ -42,15 +42,20 @@ KINDS = {
              "context": "Tutorial, hint or objective text in a video game: how to play, what to do next. Natural, "
                         "short Turkish instructions to one player (\"sen\" form: \"bas\", \"tut\"). Keep button and "
                         "place names.",
+             "what": "A tutorial or hint box: how to play, what to do next. Short instructions to the player; keep "
+                     "the buttons' names.",
              "paragraph": True},
     "phone": {"label": "Mesaj bildirimi",
               "context": "Text messages on a character's phone in a video game, written informally between friends. "
                          "Natural spoken Turkish (\"sen\"), slang and swearing as strong as the English. Keep names.",
+              "what": "A message notification on the character's phone: who wrote it, and the message, casual and "
+                      "short.",
               "paragraph": False},
     "objective": {"label": "Görev hedefi",
                   "context": "A short mission objective shown under the subtitles of a video game (\"Go to the bank.\", "
                              "\"Follow Jason.\"). A short Turkish imperative to one player (\"sen\" form: "
                              "\"Bankaya git.\"). Keep the names of people and places.",
+                  "what": "A short mission objective: a short command to the player (\"Bankaya git.\").",
                   "paragraph": True},
 }
 # Which text an area reads (the rest - signs, posters, the scene - is left out):
@@ -102,6 +107,10 @@ MAP_CONTEXT = ("A place's card on the map of a video game: a shop, a garage, a c
 TAG_CONTEXT = "A category label on a map card in a video game, one or two words (like STYLE, FOOD, SOUVENIR)."
 # a message notification's sender: one to four capitalised words ("Lucia", "Scooter Bros", "Moses Watkins, Jason")
 _NAME_LINE = re.compile(r"^(?:[A-Z][\w'.,&$-]*|&)(?: (?:[A-Z0-9][\w'.,&$-]*|&)){0,3}$")
+# A phone message, a map card, a hint box: DeepL first (told it is GTA 6); no answer within DEEPL_WAIT s: Gemma 4 on
+# this PC (told the same), then the pack / local model
+DEEPL_WAIT = 2.5
+GTA6 = "Grand Theft Auto VI (GTA 6)"
 _GTA6 = re.compile(r"grand theft auto vi\b|\bgta\s*(6|vi)\b", re.I)
 
 
@@ -502,6 +511,15 @@ def from_xml(turkish):
     text = re.sub(r"\s*(⟦\d+⟧)\s*", r" \1 ", text)
     text = re.sub(r" ([.,!?;:])", r"\1", text)
     return re.sub(r"\s{2,}", " ", text).strip()
+
+
+def _icon_endings(turkish):
+    """A case ending written after an icon ("⟦1⟧'e bas") -> "⟦1⟧ tuşuna bas", like from_xml does for DeepL."""
+    def fix(m):
+        word = next((w for p, w in _ENDINGS if p.match(m.group(2))), "")
+        rest = turkish[m.end():]
+        return m.group(1) + (f" {word}" if word and not _TUS.match(rest) else "")
+    return re.sub(r"(⟦\d+⟧)['’]([a-zçğıöşü]+)", fix, turkish)
 
 
 def restore_tokens(english, turkish):
@@ -1041,18 +1059,52 @@ class RegionTranslator:
             self._phone_show(self._phone_panel(corners, view))
 
     def _translate_phone(self, english, title=None):
-        """A phone message: DeepL first (the packs hold spoken dialogue, not texts), then the pack / local model."""
+        """A phone message: DeepL first, then Gemma 4 (both told it is a text message in GTA 6), then the pack /
+        local model."""
+        context = self._context("phone") + (f" Chat: {title}." if title else "")
+        turkish, used = self._online_or_ai(english, context, "These are text messages on a character's phone, "
+                                           "written informally between friends: keep them casual and short.")
+        if turkish is not None:
+            if self.engine is not None:
+                turkish = self.engine.polish(TOKEN.sub(" ", english).strip(), turkish, self.cfg)
+            return restore_tokens(english, turkish), used
+        return self._translate_block("phone", english, online=False)
+
+    def _game(self):
+        title = self.engine.game_title(self.cfg) if self.engine else ""
+        return title if title and not _GTA6.search(title) else GTA6
+
+    def _pool(self):
+        if self.__dict__.get("_executor") is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="metin")
+        return self._executor
+
+    def _online_or_ai(self, english, context, what):
+        """DeepL, told the game (GTA 6) and what kind of text it is; no answer within DEEPL_WAIT s or no DeepL:
+        Gemma 4 on this PC, told the same (started for the next ones when it is not running yet) -> (turkish with
+        ⟦n⟧ for the pictures, which) or (None, "")."""
+        game = self._game()
         deepl = self._client()
         if deepl is not None and deepl.up:
-            context = self._context("phone") + (f" Chat: {title}." if title else "")
+            job = self._pool().submit(deepl.translate_xml, to_xml(english), f"{context} Video game: {game}.")
             try:
-                turkish = from_xml(deepl.translate_xml(to_xml(english), context))
-                if self.engine is not None:
-                    turkish = self.engine.polish(english, turkish, self.cfg)
-                return turkish, "DeepL"
-            except Exception:  # noqa: BLE001 - the pack / local model below
+                return from_xml(job.result(timeout=DEEPL_WAIT)), "DeepL"
+            except Exception:  # noqa: BLE001 - slow or failed: the AI on this PC
                 pass
-        return self._translate_block("phone", english)
+        gemma = getattr(getattr(self.engine, "conductor", None), "gemma", None)
+        if gemma is not None and gemma.available():
+            if gemma.proc is None or gemma.proc.poll() is not None:
+                self._pool().submit(gemma.start)        # loading takes a while: for the next ones
+            else:
+                try:
+                    from .conductor import gemma_text
+                    marked = TOKEN.sub(lambda m: f"[{m.group(1)}]", english)
+                    raw = gemma_text(gemma, marked, game, what)
+                    return _icon_endings(re.sub(r"\[(\d+)\]", lambda m: f"⟦{m.group(1)}⟧", raw)), "Gemma 4"
+                except Exception:  # noqa: BLE001 - the pack / local model
+                    pass
+        return None, ""
 
     def _phone_panel(self, corners, view):
         """What the TV shows next to the phone -> view with its "boxes": chat bubbles at the height of their messages
@@ -1207,28 +1259,31 @@ class RegionTranslator:
         self._map_show({"en": english, "tr": text, "boxes": [paint.tv_box("gta_map", *got, w, h)]})
 
     def _translate_map(self, english, tag=False):
-        """A map card's text: the game's usual labels, a pack, DeepL, the local model."""
+        """A map card's text: the game's usual labels, then DeepL, then Gemma 4 (both told it is a map card in GTA 6),
+        then a pack, then the local model."""
         known = gamemap.label(english)
         if known:
             return known, "sözlük"
+        if tag:
+            english = english.capitalize()      # in capitals DeepL takes a word for a name and leaves it ("STYLE")
+        turkish, used = self._online_or_ai(
+            english, TAG_CONTEXT if tag else MAP_CONTEXT,
+            "A category label on a map card, one or two words, in capitals." if tag else
+            "A place's or a mission's card on the game's map: what it is, what it offers, what to do there.")
+        if turkish is not None:
+            if self.engine is not None and not tag:
+                turkish = self.engine.polish(TOKEN.sub(" ", english).strip(), turkish, self.cfg)
+            return restore_tokens(english, turkish), used
         if self.engine is not None and not tag:
             hit = self.engine.pack_hit(english, self.cfg)
             if hit:
                 return hit.turkish, f"Paket · {hit.pack.title}"
-        if tag:
-            english = english.capitalize()      # in capitals DeepL takes a word for a name and leaves it ("STYLE")
-        deepl = self._client()
-        if deepl is not None and deepl.up:
-            try:
-                turkish = from_xml(deepl.translate_xml(to_xml(english), TAG_CONTEXT if tag else MAP_CONTEXT))
-                if self.engine is not None and not tag:
-                    turkish = self.engine.polish(english, turkish, self.cfg)
-                return turkish, "DeepL"
-            except Exception:  # noqa: BLE001 - the local model below
-                pass
         if self.engine is None:
             return english, "yok"
-        return self.engine.machine_translate(english, self.cfg), "yerel model"
+        # the local model keeps "[1]" better than other marks
+        marked = TOKEN.sub(lambda m: f"[{m.group(1)}]", english)
+        raw = self.engine.machine_translate(marked, self.cfg)
+        return restore_tokens(english, re.sub(r"\[(\d+)\]", lambda m: f"⟦{m.group(1)}⟧", raw)), "yerel model"
 
     def _map_show(self, view):
         with self._lock:
@@ -1273,19 +1328,16 @@ class RegionTranslator:
             via.add(used)
         return "\n".join(out), " + ".join(sorted(via))
 
-    def _translate_block(self, kind, english):
+    def _translate_block(self, kind, english, online=True):
+        """An area's text: DeepL, then Gemma 4 (both told it is GTA 6 and what kind of text), then a pack, then the
+        local model."""
         plain = TOKEN.sub(" ", english).strip()
-        if not TOKEN.search(english) and self.engine is not None:
+        turkish, used = (self._online_or_ai(english, self._context(kind), KINDS[kind].get("what", ""))
+                         if online else (None, ""))
+        if turkish is None and not TOKEN.search(english) and self.engine is not None:
             hit = self.engine.pack_hit(english, self.cfg)
             if hit:
                 return hit.turkish, f"Paket · {hit.pack.title}"
-        deepl = self._client()
-        turkish = None
-        if deepl is not None and deepl.up:
-            try:
-                turkish, used = from_xml(deepl.translate_xml(to_xml(english), self._context(kind))), "DeepL"
-            except Exception:  # noqa: BLE001 - the local model below
-                turkish = None
         if turkish is None:
             # The local model keeps "[1]" better than other marks.
             marked = TOKEN.sub(lambda m: f"[{m.group(1)}]", english)

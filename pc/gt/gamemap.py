@@ -20,10 +20,15 @@ BAR = 0.09              # the tab bar's height (share of the picture)
 MIN_SCORE = 0.8
 TAB_BAND = 0.12         # the tab bar's words stand in this top share of the picture
 HINTS = (0.80, 0.64, 0.99, 0.995)     # x0, y0, x1, y1: where the map's button hints stand
-# Only the map has these: "SET DESTINATION" alone is also under the phone's chat with a place in it
-_HINT_WORDS = ("RECENTER", "ADDMARKER", "2DVIEW", "3DVIEW")
+# The map's button hints, read a little wrong at times ("REGENTER", "ADD MAR"): only the map has the first ones;
+# "SET DESTINATION" is also under the phone's chat with a place in it, so it counts only next to one of them
+_MAP_ONLY = (re.compile(r"R.C.NTER|ECENTER|CENTER"), re.compile(r"ADDMAR|MARKER"), re.compile(r"[23]DVIEW"))
+_MAP_TOO = (re.compile(r"DESTIN"), re.compile(r"CLOSEMENU|CLOSE"))
 _LOWER = re.compile(r"[a-z]")
 _TOKENS = re.compile(r"⟦\d+(?:\|[^⟧]*)?⟧")
+_DIGIT = re.compile(r"\d")
+_VALUE = re.compile(r"^[\d.,\s$-]+[A-Z ]*$")
+_DISTANCE = re.compile(r"^\d+(?:[.,]\d+)?\s*(?:km|m|ft|mi|yd)$", re.I)
 _LETTERS = re.compile(r"[A-Za-z]")
 # The card's labels, as the game's Turkish edition would print them (a word alone is often mistranslated: "TAKE VALUE")
 LABELS = {
@@ -117,15 +122,16 @@ class MapReader:
                         icons.append(rect)
                         continue
                     rr = self.rec(img[y0:y1, a0:a1], use_det=False, use_cls=False)
-                    if rr.txts and rr.scores[0] >= MIN_SCORE and rr.txts[0].strip():
-                        out.append({"rect": rect, "text": rr.txts[0].strip(), "bg": bg})
+                    t = rr.txts[0].strip() if rr.txts and rr.scores[0] >= MIN_SCORE else ""
+                    if len(_LETTERS.findall(t)) >= 2 and not _DISTANCE.match(t):     # words, not "$15,000"
+                        out.append({"rect": rect, "text": t, "bg": bg})
                 continue
             rr = self.rec(img[y0:y1, x0:x1], use_det=False, use_cls=False)
             if not rr.txts or rr.scores[0] < MIN_SCORE:
                 continue
             text = rr.txts[0].strip()
-            if len(_LETTERS.findall(text)) < 2:
-                continue
+            if len(_LETTERS.findall(text)) < 2 or _DISTANCE.match(text):
+                continue                    # no words, or a blip's distance ("3.30 km")
             out.append({"rect": (int(x0 + offset[0]), int(y0 + offset[1]), int(x1 + offset[0]), int(y1 + offset[1])),
                         "text": text, "bg": paint.background(img, (x0, y0, x1, y1))})
         if not merge:
@@ -139,7 +145,9 @@ class MapReader:
                 lh = min(y1 - y0, b1 - b0)
                 # on the same background too: a map label next to the card is not a part of its line
                 if (abs((y0 + y1) / 2 - (b0 + b1) / 2) < 0.4 * lh and -0.2 * lh <= x0 - a1 <= 2.6 * lh
-                        and float(np.abs(ln["bg"] - m["bg"]).max()) < 30 and _caps(ln["text"]) == _caps(m["text"])):
+                        and float(np.abs(ln["bg"] - m["bg"]).max()) < 30 and _caps(ln["text"]) == _caps(m["text"])
+                        and bool(_DIGIT.search(ln["text"])) == bool(_DIGIT.search(m["text"]))
+                        and _plain_between(img, offset, (a1, max(b0, y0), x0, min(b1, y1)), m["bg"], icons)):
                     m["rect"] = (a0, min(b0, y0), x1, max(b1, y1))
                     m["parts"].append((x0, ln["text"]))
                     break
@@ -163,39 +171,39 @@ class MapReader:
         return merged
 
 
+def _plain_between(img, offset, gap, bg, icons):
+    """The space between two pieces of a line is the card's plain colour (or holds an icon): they are one line, not a
+    label on the map next to the card ("3.30 km" beside "Help Dre'Quan...")."""
+    x0, y0, x1, y1 = (int(v) for v in gap)
+    if x1 - x0 < 4 or any(min(x1, i[2]) > max(x0, i[0]) for i in icons):
+        return True
+    crop = img[max(0, y0 - offset[1]):max(0, y1 - offset[1]), max(0, x0 - offset[0]):max(0, x1 - offset[0])]
+    if crop.size == 0:
+        return True
+    far = np.abs(crop.astype(np.float32) - np.asarray(bg, np.float32)).max(axis=2) > 40
+    return float(far.mean()) < 0.15
+
+
 def _icon_split(img, box):
-    """A box of white text with coloured icons in it -> [("text" | "icon", (x0, x1))] left to right, or None when it
-    has none (a coloured word alone, "LOW", is text)."""
+    """A box of text with pictures in it ("cards 🃏 doubloons 🪙 and") -> [("text" | "icon", (x0, x1))] left to right,
+    or None when it has none. A picture is what is off the card's colour and the letters' colour (a coloured word
+    alone, "LOW", is text; a see-through card's own tint over the map is not a picture)."""
     x0, y0, x1, y1 = box
-    crop = img[y0:y1, x0:x1]
     bh = y1 - y0
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    colour = (hsv[..., 1] > 90) & (hsv[..., 2] > 110)
-    white = (hsv[..., 1] < 50) & (hsv[..., 2] > 190)
-    if white.sum() < 0.04 * crop.shape[0] * crop.shape[1]:
+    bg = paint.background(img, box)
+    ink = paint.ink(img, paint.tight(img, box, bg), bg)
+    pics = paint.graphics(img, box, bg, ink, bh)
+    if not pics:
         return None
-    cols = np.flatnonzero(colour.sum(axis=0) >= 0.3 * bh)
-    if len(cols) == 0:
-        return None
-    runs, start, last = [], cols[0], cols[0]
-    for c in cols[1:]:
-        if c - last > 4:
-            runs.append((start, last))
-            start = c
-        last = c
-    runs.append((start, last))
-    runs = [(a - 3, b + 4) for a, b in runs if 0.3 * bh <= b - a + 1 <= 1.6 * bh]
-    if not runs:
-        return None
-    out, at = [], 0
-    for a, b in runs:
-        a, b = max(0, a), min(crop.shape[1], b)
+    out, at = [], x0
+    for g in pics:
+        a, b = max(x0, g[0] - 3), min(x1, g[2] + 3)
         if a - at >= 0.6 * bh:
-            out.append(("text", (x0 + at, x0 + a)))
-        out.append(("icon", (x0 + a, x0 + b)))
+            out.append(("text", (at, a)))
+        out.append(("icon", (a, b)))
         at = b
-    if crop.shape[1] - at >= 0.6 * bh:
-        out.append(("text", (x0 + at, x1)))
+    if x1 - at >= 0.6 * bh:
+        out.append(("text", (at, x1)))
     return out
 
 
@@ -214,8 +222,9 @@ def is_map(reader, frame, cache=None):
     sig = cv2.resize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
     if cache is not None and cache.get("sig") is not None and float(np.abs(sig - cache["sig"]).mean()) < 3:
         return cache["map"]
-    words = " ".join(ln["text"] for ln in reader.lines(crop, merge=False)).upper()
-    found = any(word in re.sub(r"[^A-Z0-9]", "", words) for word in _HINT_WORDS)
+    words = re.sub(r"[^A-Z0-9]", "", " ".join(ln["text"] for ln in reader.lines(crop, merge=False)).upper())
+    only = sum(bool(p.search(words)) for p in _MAP_ONLY)
+    found = only >= 2 or (only == 1 and any(p.search(words) for p in _MAP_TOO))
     if cache is not None:
         cache.update(sig=sig, map=found)
     return found
@@ -242,6 +251,17 @@ def clean(text):
     return " ".join(words)
 
 
+def _tab_bar(reader, frame):
+    """The pause menu's tab bar is on top ("JASON & LUCIA  MAP  BRIEF  PROGRESS"): the map without its mission list."""
+    if pink_tab(frame) is not None:
+        return True
+    h, w = frame.shape[:2]
+    x0 = int(0.3 * w)
+    words = " ".join(ln["text"] for ln in reader.lines(frame[:int(BAR * h), x0:int(0.75 * w)], (x0, 0), merge=False))
+    words = re.sub(r"[^A-Z]", "", words.upper())
+    return any(t in words for t in ("BRIEF", "PROGRESS", "JASON", "LUCIA"))
+
+
 def find_card(reader, frame):
     """The place card on the map -> {"title": rect, "blocks": [{"kind": "body" | "sub" | "tag", "text", "rows"}]} or
     None. body: the description (its lines as one text); sub: another sentence line in the card ("$ No collectibles
@@ -249,10 +269,16 @@ def find_card(reader, frame):
     h, w = frame.shape[:2]
     top = int(BAR * h)
 
+    # The map with its mission list open (no tab bar on top): the list on the left ("STORY", "Heist Planning",
+    # "Prepping the Explosives") is not a card; the card stands right of it
+    listing = not _tab_bar(reader, frame)
+    left = (0.3 if listing else 0.07) * w
+
     def ignored(r):
         # the button hints (bottom right), the money (top right), the icon column and the mission list (left)
         x0, y0, x1, y1 = r
-        return (x0 > 0.8 * w and y0 > 0.6 * h) or (x0 > 0.85 * w and y1 < 0.25 * h) or x1 < 0.07 * w
+        return (x0 > 0.8 * w and y0 > 0.6 * h) or (x0 > 0.85 * w and y1 < 0.25 * h) or x1 < 0.07 * w or \
+            (listing and x0 < left)
 
     lines = reader.lines(frame[top:], (0, top), ignored, min_h=int(0.024 * h))
     lines.sort(key=lambda ln: (ln["rect"][1], ln["rect"][0]))
@@ -268,9 +294,11 @@ def find_card(reader, frame):
         x0, y0, x1, y1 = ln["rect"]
         lh = y1 - y0
         for p in paras:
-            px0, _, px1, py1 = p["rows"][-1]
+            px0, py0, px1, py1 = p["rows"][-1]
             full = px1 - px0 >= 0.6 * max(px1 - px0, x1 - x0)
-            if (abs(px0 - x0) <= 0.6 * lh and -0.4 * lh <= y0 - py1 <= 0.8 * lh and (full or go_on)
+            # the lines of one text follow each other closely (a list's rows stand further apart)
+            close = y0 - py0 <= 1.4 * max(lh, py1 - py0)
+            if (abs(px0 - x0) <= 0.6 * lh and -0.4 * lh <= y0 - py1 <= 0.8 * lh and close and (full or go_on)
                     and not price and not p["price"]):
                 p["rows"].append(ln["rect"])
                 p["texts"].append(ln["text"])
@@ -319,9 +347,12 @@ def find_card(reader, frame):
         text = clean(ln["text"])
         # an icon in front ("$", "J"): it stays, the Turkish comes after it
         icon = text != ln["text"].strip() or text.startswith("$")
-        if _caps(text) and len(text.split()) <= 4:
+        if _VALUE.match(text.lstrip("$ ")):
+            continue                    # a value with its level ("$234,000 HIGH"): left as it is
+        if _caps(text) and len(text.split()) <= 4 and not _DIGIT.search(text):
             blocks.append({"kind": "tag", "text": text, "rows": [ln["rect"]], "icon": icon})
-        elif _sentence(text) or label(text) or text.startswith("$"):
+        elif len(_LETTERS.findall(_TOKENS.sub("", text))) >= 4 and (_sentence(text) or label(text)
+                                                                     or text.startswith("$")):
             # "$ No collectibles to sell", "Jason only" (not a map label over the card: "Rialto Island")
             blocks.append({"kind": "sub", "text": text.lstrip("$ "), "rows": [ln["rect"]], "icon": icon})
     # the icons in the card's texts, cut out of the picture (see-through around them)
@@ -409,18 +440,20 @@ def paint_card(frame, card, turkish, style=None, where="cover", bounds=None, avo
             top = ty0 - asc - (p - sum(fnt.getmetrics())) / 2       # the capitals' tops where the English ones were
             weight = "condensed"
         else:
+            # the English small letters' height, line by line: the Turkish ones never bigger
+            heights = [v for v in (paint.x_height(frame, paint.tight(frame, r, bg), bg) for r in rows) if v]
+            xh = float(np.median(heights)) if heights else None
             if len(rows) >= 2:
                 centres = [(r[1] + r[3]) / 2 for r in rows]
                 pitch = (centres[-1] - centres[0]) / (len(rows) - 1)
+            elif b["kind"] == "sub" and body_pitch:
+                pitch = body_pitch      # a line like the description's lines: their size
+            elif xh:
+                pitch = xh / paint.X_EM * paint.LINE_EM     # the Turkish small letters as high as the English
             else:
-                # a line like the description's lines: their size
-                xh = paint.x_height(frame, tight, bg)
-                if b["kind"] == "sub" and body_pitch:
-                    pitch = body_pitch
-                elif xh:
-                    pitch = xh / paint.X_EM * paint.LINE_EM     # the Turkish small letters as high as the English
-                else:
-                    pitch = 1.45 * (ty1 - ty0)
+                pitch = 1.45 * (ty1 - ty0)
+            if xh:
+                pitch = min(pitch, xh / paint.X_EM * paint.LINE_EM * 1.12)
             nxt = blocks[k + 1]["rows"][0][1] - 0.3 * lh if k + 1 < len(blocks) else cy1
             width = max(tx1 - tx0, room[2] - pad - tx0, inner - tx0)
             height = max(ty1 - ty0, min(room[3], nxt) - pad - ty0, 0.85 * len(rows) * pitch)

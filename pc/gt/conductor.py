@@ -302,6 +302,29 @@ class Gemma(_Http):
         return r.json()["choices"][0]["message"]["content"].strip()
 
 
+TEXT_SYSTEM = """You translate English text from a video game into natural Turkish, the way the game's own Turkish edition would print it.
+Rules:
+- {what}
+- Keep the names of people, places, brands, vehicles and apps as they are.
+- Swear words stay as strong as in English; address the player with "sen", never "siz".
+- Keep every mark like [1] or [2] (a picture in the text) where it belongs.
+- Answer with the Turkish only: no quotes, no notes."""
+
+
+def gemma_text(gemma, english, game, what):
+    """A game's text other than a subtitle (a phone message, a map card, a hint box) with Gemma 4: told which game
+    and what kind of text it is."""
+    if not gemma.start():
+        raise RuntimeError("Gemma 4 bu bilgisayarda yok")
+    system = TEXT_SYSTEM.replace("{what}", what) + f"\nThe game: {game}."
+    r = gemma.s.post(f"http://127.0.0.1:{GEMMA_PORT}/v1/chat/completions", timeout=8, json={
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": english}],
+        "temperature": 0, "max_tokens": 400, "cache_prompt": True,
+        "chat_template_kwargs": {"enable_thinking": False}})
+    r.raise_for_status()
+    return r.json()["choices"][0]["message"]["content"].strip()
+
+
 class Conductor:
     """Picks the translation of a line. Nothing "understands" the candidates: judge() only spots problems that
     are easy to see; among the online answers the one with the fewest penalty points wins (the shorter one on a tie),
