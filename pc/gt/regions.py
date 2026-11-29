@@ -262,18 +262,34 @@ def shown_rows(kind, rows, english):
     kept = [r for r in ok if " ".join(p for p in r["pieces"] if isinstance(p, str)).strip() == ""
             or " ".join(" ".join(p for p in r["pieces"] if isinstance(p, str)).split()) in flat]
     ok = kept or ok
+    return message_lines(ok) if kind == "phone" else ok
+
+
+def message_lines(rows):
+    """A message card's rows with the message's lines starting where most of them start: the controller's sign left
+    of a bubble read into its last row made the copy wider (and split the message)."""
     def text(r):
         return " ".join(p for p in r["pieces"] if isinstance(p, str)).strip()
 
-    # the message's lines (not the name, not a sent message's "→ Lucia" under the bubble): where most of them start
+    ok = [r for r in rows if r.get("ok", True)]
+    if ok and ok[0]["pieces"] and isinstance(ok[0]["pieces"][0], dict):
+        # the sender's small picture read into the name's row (a bubble, an app's notification): the row starts at
+        # the name, the picture is found by the name like when it is read apart
+        first = ok[0]
+        x0, y0, x1, y1 = first["rect"]
+        if first.get("text_x0", x0) > x0 + 0.5 * (y1 - y0):
+            moved = dict(first, rect=(first["text_x0"] - 2, y0, x1, y1))
+            rows = [moved if r is first else r for r in rows]
+            ok = [moved if r is first else r for r in ok]
+    # the message's lines (not the name, not a sent message's "→ Lucia" under the bubble)
     lines = [r for r in ok[1:] if not text(r).startswith(("→", "->"))]
-    if kind == "phone" and len(lines) >= 2:
-        lh = statistics.median(r["rect"][3] - r["rect"][1] for r in ok)
-        left = sorted(r["rect"][0] for r in lines)[1]
-        ids = {id(r) for r in lines}
-        ok = [dict(r, rect=(left, *r["rect"][1:])) if id(r) in ids and r["rect"][0] < left - 0.8 * lh else r
-              for r in ok]
-    return ok
+    if len(lines) < 2:
+        return rows
+    lh = statistics.median(r["rect"][3] - r["rect"][1] for r in ok)
+    left = sorted(r["rect"][0] for r in lines)[1]
+    ids = {id(r) for r in lines}
+    return [dict(r, rect=(left, *r["rect"][1:])) if id(r) in ids and r["rect"][0] < left - 0.8 * lh else r
+            for r in rows]
 
 
 def area_cfg(cfg, kind):
@@ -507,7 +523,9 @@ class AreaReader:
             letters = sum(len(_LETTER.findall(p)) for p in pieces if isinstance(p, str))
             if letters < 2 and not any(isinstance(p, dict) for p in pieces):
                 continue
-            out.append({"rect": rect, "pieces": pieces, "ok": True})
+            # where the row's words start (a picture in front of them - a sender's photo - is in the rect too)
+            text_x0 = min([x for x, p in items if isinstance(p, str)] or [rect[0]])
+            out.append({"rect": rect, "pieces": pieces, "ok": True, "text_x0": int(text_x0)})
         return out
 
     def _read_row(self, crop, rect, boxes):
@@ -560,8 +578,27 @@ class AreaReader:
         return text if 1 <= len(text) <= 4 else "X"
 
 
-def compose(rows, paragraph):
-    """Rows -> (english with ⟦n|label⟧ for every icon, {n: png}, blocks [(english, rows)])."""
+def card_blocks(lines):
+    """A message card's lines -> its blocks: the sender's line, the message (its lines close under each other, whatever
+    their words: "...approved for our BLACK / CHECKING ACCOUNT. Your new..." is one sentence, it was cut in two and
+    translated as two), and apart what stands further off or is a sent message's "→ Lucia"."""
+    lines = sorted(lines, key=lambda l: (l["rect"][1], l["rect"][0]))
+    blocks = []
+    for line in lines:
+        last = blocks[-1][-1] if blocks else None
+        if last is not None and len(blocks) > 1 and not line["text"].lstrip().startswith(("→", "->"))                 and not last["text"].lstrip().startswith(("→", "->")):
+            lh = last["rect"][3] - last["rect"][1]
+            gap = line["rect"][1] - last["rect"][3]
+            if abs(line["rect"][0] - last["rect"][0]) < 1.2 * lh and -0.6 * lh <= gap <= 0.8 * lh:
+                blocks[-1].append(line)
+                continue
+        blocks.append([line])
+    return [" ".join(l["text"] for l in b) for b in blocks]
+
+
+def compose(rows, paragraph, card=False):
+    """Rows -> (english with ⟦n|label⟧ for every icon, {n: png}, blocks [(english, rows)]). card: a message card's
+    rows (card_blocks)."""
     icons, lines = {}, []
     for row in rows:
         if not row.get("ok", True):
@@ -577,6 +614,8 @@ def compose(rows, paragraph):
         lines.append({"rect": row["rect"], "text": " ".join(words)})
     if paragraph:
         blocks = [" ".join(l["text"] for l in lines)] if lines else []
+    elif card:
+        blocks = card_blocks(lines)
     else:
         blocks = [g["text"] for g in group(lines)]
     return "\n".join(blocks), icons, blocks
@@ -914,16 +953,20 @@ class RegionTranslator:
         if self._reader is None:
             self._reader = AreaReader()
         rows = self._reader.read(crop, self.area(kind))
+        if kind == "phone":
+            rows = message_lines(rows)
         listed = KINDS[kind]["paragraph"] and list_like([r["rect"] for r in rows if r.get("ok", True)])
         if KINDS[kind]["paragraph"] and not listed:
             rows = main_block(rows)
-        english, icons, _ = compose(rows, KINDS[kind]["paragraph"])
+        english, icons, _ = compose(rows, KINDS[kind]["paragraph"], card=kind == "phone")
         if kind == "phone" and english:
             # a message notification: the sender's picture left of its texts, in front of the first line (the sender)
             ok_rows = [r for r in rows if r.get("ok", True)]
             if ok_rows:
                 where, lh = photo_area([r["rect"] for r in ok_rows], crop)
                 pic = phone._blob(crop, where, 0.9 * lh, 3.4 * lh)
+                if ok_rows[0]["pieces"] and isinstance(ok_rows[0]["pieces"][0], dict):
+                    pic = None              # already in the name's row as its first picture
                 if pic is not None:
                     n = str(max([int(k) for k in icons] + [0]) + 1)
                     icons[n] = phone.png_b64(pic)
