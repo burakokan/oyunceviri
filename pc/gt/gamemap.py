@@ -459,13 +459,13 @@ def paint_card(frame, card, turkish, style=None, where="cover", bounds=None, avo
             nxt = blocks[k + 1]["rows"][0][1] - 0.3 * lh if k + 1 < len(blocks) else cy1
             width = max(tx1 - tx0, room[2] - pad - tx0, inner - tx0)
             height = max(ty1 - ty0, min(room[3], nxt) - pad - ty0, 0.85 * len(rows) * pitch)
-            if grow and card.get("plain") and xh:
-                # a message's copy: the Turkish small letters as high as the English ones (the game's letters are big
-                # for their lines' distance: written at that distance they came out a quarter smaller); the lines as
-                # far apart as the English ones or as the bigger letters need
-                size = xh / paint.X_EM * style.scale
+            if grow and card.get("plain") and (card.get("size") or xh):
+                # a message's copy: the Turkish letters as big as the English ones - the size at which the English
+                # lines come out as wide as the game wrote them (else their small letters' height); the lines as far
+                # apart as the English ones or as the letters need
+                size = (card.get("size") or xh / paint.X_EM) * style.scale
                 fnt = style.font(size, "regular")
-                p = max(pitch * style.scale, 1.2 * size)
+                p = max(pitch * style.scale, 1.18 * size) if len(rows) >= 2 else 1.25 * size
                 lines, fits = paint.wrap(tr, fnt, max(tx1 - tx0, inner - tx0), icons), True
             elif grow:
                 # as wide as the English lines go (the copy keeps the card's width and grows taller)

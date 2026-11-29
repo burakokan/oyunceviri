@@ -206,9 +206,9 @@ def photo_area(rects):
 
 
 def list_like(rects):
-    """A menu's list (a garage's cars, a shop's items): three or more lines far apart, not a hint box's wrapped
-    sentences (their lines close under each other)."""
-    if len(rects) < 3:
+    """A menu's list (a garage's cars, a weapon wheel's "Melee Weapons / Explosives"): lines far apart, not a hint
+    box's wrapped sentences (their lines close under each other)."""
+    if len(rects) < 2:
         return False
     rects = sorted(rects, key=lambda r: r[1])
     lh = statistics.median(r[3] - r[1] for r in rects)
@@ -231,6 +231,22 @@ def main_block(rows):
     best = max(groups, key=len)             # the top one of the biggest
     keep = {id(r) for r in best}
     return [r if not r.get("ok", True) or id(r) in keep else dict(r, ok=False, why="ayrı yazı") for r in rows]
+
+
+def shown_rows(kind, rows, english):
+    """The rows of what is shown: read, part of the kept text (a button under a message - "EXIT" - is left out of the
+    text, and now of the rows: it stretched the lines' distance), a message's rows starting where its lines start (the
+    controller's sign left of a bubble read into its last row made the copy wider)."""
+    ok = [r for r in rows if r.get("ok", True)]
+    flat = " ".join(TOKEN.sub(" ", english).split())
+    kept = [r for r in ok if " ".join(p for p in r["pieces"] if isinstance(p, str)).strip() == ""
+            or " ".join(" ".join(p for p in r["pieces"] if isinstance(p, str)).split()) in flat]
+    ok = kept or ok
+    if kind == "phone" and len(ok) >= 3:
+        lh = statistics.median(r["rect"][3] - r["rect"][1] for r in ok)
+        left = statistics.median(r["rect"][0] for r in ok[1:])
+        ok = [dict(r, rect=(left, *r["rect"][1:])) if r["rect"][0] < left - 0.8 * lh else r for r in ok]
+    return ok
 
 
 def area_cfg(cfg, kind):
@@ -624,6 +640,7 @@ class Area:
         self.snap = None
         self.row_rects = []
         self.row_texts = []
+        self.row_icons = []     # which rows have a picture in them
         self.patch = None
         self.moved_by = (0, 0)  # how far the text moved since its snapshot (a card sliding in, pushed up)
         self.xh = None          # how high the English small letters are (px): the Turkish ones as high on the TV
@@ -891,7 +908,7 @@ class RegionTranslator:
         a.empty = 0
         if a.english and same_text(english, a.english):
             a.candidate = ""
-            self._follow(a, rows, origin)
+            self._follow(a, shown_rows(kind, rows, english), origin)
             return
         if not same_text(english, a.candidate):
             a.candidate = english       # read it once more before translating (a box still fading in)
@@ -900,7 +917,7 @@ class RegionTranslator:
         if self._busy(kind, a, english, now):
             return
         x0, y0 = origin
-        rows = [r for r in rows if r.get("ok", True)]
+        rows = shown_rows(kind, rows, english)
         rect = (x0 + min(r["rect"][0] for r in rows), y0 + min(r["rect"][1] for r in rows),
                 x0 + max(r["rect"][2] for r in rows), y0 + max(r["rect"][3] for r in rows))
         # From the rows' own height, not the whole box / rows: the gaps between the phone's message bubbles made
@@ -916,6 +933,7 @@ class RegionTranslator:
         snap = (frame[sy:min(fh, rect[3] + m), sx:ex].copy(), (sx, sy))
         row_rects = [(x0 + r["rect"][0], y0 + r["rect"][1], x0 + r["rect"][2], y0 + r["rect"][3]) for r in rows]
         row_texts = [" ".join(p for p in r["pieces"] if isinstance(p, str)).strip() for r in rows]
+        row_icons = [any(not isinstance(p, str) for p in r["pieces"]) for r in rows]
         heights = []
         for r in rows:
             rbg = paint.background(crop, r["rect"])
@@ -926,6 +944,7 @@ class RegionTranslator:
         with self._lock:
             a.english, a.icons, a.rect, a.rows, a.tr = english, icons, rect, len(rows), self._cache.get(english)
             a.snap, a.row_rects, a.row_texts, a.patch, a.xh = snap, row_rects, row_texts, None, xh
+            a.row_icons = row_icons
             a.moved_by = (0, 0)
         if a.tr is None:
             self._send()                # the old translation is gone at once
@@ -940,7 +959,7 @@ class RegionTranslator:
     def _follow(self, a, rows, origin):
         """The shown text read again where it stands now: GTA 6's message bubble slides up as it comes, a card is
         pushed up by a new one - the Turkish moves with it (a copy over the card's old place covered its name)."""
-        ok = [r for r in rows if r.get("ok", True)]
+        ok = rows
         if not ok or len(ok) != len(a.row_rects):
             return              # a line more or less this time: not a sure measure
         x0, y0 = origin
@@ -1611,6 +1630,8 @@ class RegionTranslator:
                      and not TOKEN.sub(" ", e).strip().startswith(("→", "->"))]
         else:
             pairs = [(a.english.replace("\n", " "), a.tr.replace("\n", " "))]
+        pairs = [(e, re.sub(r"\s*⟦(\d+)(?:\|[^⟧]*)?⟧", lambda m, e=e: m.group(0) if re.search(rf"⟦{m.group(1)}[|⟧]", e)
+                            else "", t)) for e, t in pairs]
         en = " ".join(e for e, _ in pairs)
         tr = " ".join(t for _, t in pairs)
         photo = None
@@ -1627,6 +1648,7 @@ class RegionTranslator:
             photo = phone.blob_box(snap, where, 0.9 * lh, 3.4 * lh)
         if not en or not tr:
             return None
+        size = self._letter_size(kind, a, snap, sx, sy, keep)
         # the button icons ("⟦1⟧") drawn in the Turkish as they were in the English
         icons = {}
         for n, png in (a.icons or {}).items():
@@ -1637,9 +1659,9 @@ class RegionTranslator:
         # plain: a box of the card's colour; of the picture only the sender's name and photo are taken over (the
         # scene seen through the game's see-through card stays out)
         card = {"blocks": [{"kind": "body", "text": en, "rows": rows}], "icons": icons, "left_room": 2.6,
-                "plain": True, "pictures": [photo] if photo else []}
+                "plain": True, "pictures": [photo] if photo else [], "size": size}
         fw = self._size[0]
-        if kind == "phone" and 0.775 * fw <= min(r[0] for r in a.row_rects) <= 0.86 * fw:
+        if kind == "phone" and 0.775 * fw <= min(r[0] for r in a.row_rects) <= 0.95 * fw:
             # GTA 6's cards at the bottom right end at 98.2 % of the width: a notification (a call, a delivery)
             # starts at 77.7 %; a message bubble is as wide as its text (a short message: a narrow bubble) - the
             # copy as wide, the Turkish written as wide as its English could go
@@ -1683,6 +1705,21 @@ class RegionTranslator:
             return None
         x, y, pic = got
         return sx + x, sy + y, pic
+
+    def _letter_size(self, kind, a, snap, sx, sy, keep):
+        """The font size (px) at which the chosen font writes the English lines as wide as the game wrote them, or
+        None: the Turkish letters then look as big as the English ones."""
+        fnt = self.game_style(kind).font(100, "regular")
+        got = []
+        for i, (rect, text) in enumerate(zip(a.row_rects, a.row_texts)):
+            if i in keep or (a.row_icons[i] if i < len(a.row_icons) else True) or len(text) < 8:
+                continue
+            r = (rect[0] - sx, rect[1] - sy, rect[2] - sx, rect[3] - sy)
+            tight = paint.tight(snap, r, paint.background(snap, r))
+            width = fnt.getlength(text)
+            if width > 0 and tight[2] > tight[0]:
+                got.append(100 * (tight[2] - tight[0]) / width)
+        return float(statistics.median(got)) if got else None
 
     def _send(self):
         w, h = self._size
