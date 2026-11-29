@@ -355,6 +355,9 @@ def paint_card(frame, card, turkish, style=None, where="cover", bounds=None, avo
     picture's pixels when it is a cut-out of the frame (the copy may go outside the cut-out)."""
     style = style or paint.Style()
     icons = card.get("icons") or {}
+    # A Turkish copy of the card keeps the English letters' size: a longer text takes more lines and the copy grows
+    # taller (written over the card itself it has to fit the card: smaller letters there)
+    grow = where in ("below", "above")
     h, w = frame.shape[:2]
     rects = [r for b in card["blocks"] for r in b["rows"]]
     lh = float(np.median([r[3] - r[1] for r in rects]))
@@ -421,8 +424,13 @@ def paint_card(frame, card, turkish, style=None, where="cover", bounds=None, avo
             nxt = blocks[k + 1]["rows"][0][1] - 0.3 * lh if k + 1 < len(blocks) else cy1
             width = max(tx1 - tx0, room[2] - pad - tx0, inner - tx0)
             height = max(ty1 - ty0, min(room[3], nxt) - pad - ty0, 0.85 * len(rows) * pitch)
-            fnt, lines, p, fits = paint.layout(tr, width, height, pitch * style.scale, "regular", style.min_share,
-                                              style, icons)
+            if grow:
+                # as wide as the English lines go (the copy keeps the card's width and grows taller)
+                fnt, lines, p, fits = paint.layout(tr, max(tx1 - tx0, inner - tx0), 10 ** 6, pitch * style.scale,
+                                                  "regular", 1.0, style, icons)
+            else:
+                fnt, lines, p, fits = paint.layout(tr, width, height, pitch * style.scale, "regular",
+                                                  style.min_share, style, icons)
             if not fits:
                 keep = max(1, int((height + 0.35 * p) // p))
                 if keep < len(lines):
@@ -438,6 +446,12 @@ def paint_card(frame, card, turkish, style=None, where="cover", bounds=None, avo
         e0, e1 = (tx0 - 1 if b.get("icon") else max(cx0, tx0 - pad)), min(cx1, tx1 + pad)
         f0, f1 = max(cy0, ty0 - pad), min(cy1, ty1 + pad)
         erased.append((e0, f0, e1, f1))
+        past = int(min(cy1, top + len(lines) * p + pad))
+        if not grow and past > f1:
+            # written in place and longer than the English: the card goes on under it in its own colour
+            region = base[f1 - cy0:past - cy0, e0 - cx0:e1 - cx0]
+            ext = paint.fill_rect(frame, (e0, f1, e1, past), style.fill(bg)[0], 235)
+            region[...] = np.where(region[..., 3:4] > 0, region, ext)
         chosen, alpha = style.fill(bg)
         # the English letters always out; the chosen colour laid over that at its opacity
         patch = paint.erase(frame, (e0, f0, e1, f1), bg)
@@ -453,7 +467,8 @@ def paint_card(frame, card, turkish, style=None, where="cover", bounds=None, avo
         region[..., :3] = np.clip(colour, 0, 255).astype(np.uint8)
         region[..., 3] = (out_a[..., 0] * 255).astype(np.uint8)
         ink_ = tuple(int(v) for v in np.clip(fg[::-1], 0, 255)) + (255,)
-        texts.append((text_x - cx0, top - cy0, lines, fnt.size, weight, p, ink_, fg))
+        # (and where the English of this text ended: a copy that grows makes room under it)
+        texts.append((text_x - cx0, top - cy0, lines, fnt.size, weight, p, ink_, fg, rect[3]))
     if not texts:
         return None
     s = paint.SUPER
@@ -461,14 +476,16 @@ def paint_card(frame, card, turkish, style=None, where="cover", bounds=None, avo
     img = paint.Image.fromarray(cv2.resize(rgba, (rgba.shape[1] * s, rgba.shape[0] * s),
                                            interpolation=cv2.INTER_LINEAR))
     draw = paint.ImageDraw.Draw(img)
-    for x, y, lines, size, weight, p, ink_, fg in texts:
-        big = style.font(size * s, weight)
-        paint.draw_text(draw, x * s, y * s, lines, big, p * s, ink_, icons=icons, img=img,
-                        stroke=style.stroke(fg, big.size))
-    if where in ("below", "above"):
+    if grow:
         got = _card_copy(frame, card, texts, erased, (cx0, cy0), ends, lh, where, bounds, style, icons, avoid)
         if got is not None:
             return got
+        # no room for the copy on either side: the Turkish over the card itself, fitted to it
+        return paint_card(frame, card, turkish, style, "cover", bounds, avoid)
+    for x, y, lines, size, weight, p, ink_, fg, _ in texts:
+        big = style.font(size * s, weight)
+        paint.draw_text(draw, x * s, y * s, lines, big, p * s, ink_, icons=icons, img=img,
+                        stroke=style.stroke(fg, big.size))
     return paint.cut(cx0, cy0, paint.shrink(img))
 
 
@@ -486,9 +503,9 @@ def _card_copy(frame, card, texts, erased, origin, ends, lh, where, bounds=None,
     rects = rows + ([card["title"]] if card.get("title") else [])
     pad = 0.45 * lh
     x0 = min([r[0] for r in rects] + [e[0] for e in ends]) - pad
-    y0 = min([r[1] for r in rects] + [e[1] for e in ends]) - pad
+    y0 = min(r[1] for r in rects) - pad
     x1 = max([r[2] for r in rects] + [e[2] for e in ends]) + pad
-    y1 = max([r[3] for r in rects] + [e[3] for e in ends]) + pad
+    y1 = max(r[3] for r in rects) + pad
     # the card itself: the patch of the card's colour around its texts (the holes of its letters, icons and a
     # sender's picture closed), looked for a little around the texts; not the map or scene beside it
     card_bg = np.median([paint.background(frame, r, pad=3) for r in rows], axis=0).astype(np.float32)
@@ -519,6 +536,24 @@ def _card_copy(frame, card, texts, erased, origin, ends, lh, where, bounds=None,
     copy = np.zeros((ch, cw, 4), np.uint8)
     copy[..., :3] = np.clip(region * k + card_bg * (1 - k), 0, 255).astype(np.uint8)
     copy[..., 3] = np.maximum(235, own).astype(np.uint8)        # a little see-through, like the game's card
+    # A Turkish text longer than its English: rows of the card's colour put in under that text (whatever is under
+    # it on the card moves down with them), so the letters keep their size
+    moved, shifts = 0, []
+    plain_row = np.zeros((1, cw, 4), np.uint8)
+    plain_row[..., :3] = np.clip(card_bg, 0, 255).astype(np.uint8)
+    plain_row[..., 3] = 235
+    order = sorted(texts, key=lambda t: t[8])
+    for i, t in enumerate(order):
+        x, y, lines, size, weight, p, ink_, fg, bottom = t
+        need = int(np.ceil((y + cy0 + len(lines) * p + 0.15 * lh) - bottom))
+        shifts.append((t, moved))
+        if need > 0:
+            last = i == len(order) - 1
+            at = ch + moved - int(pad) if last else int(bottom + moved - y0)
+            at = min(copy.shape[0], max(0, at))
+            copy = np.concatenate([copy[:at], np.repeat(plain_row, need, axis=0), copy[at:]], axis=0)
+            moved += need
+    ch = copy.shape[0]
     # rounded corners
     r = max(2, int(0.3 * lh))
     mask = np.zeros((ch, cw), np.uint8)
@@ -532,10 +567,10 @@ def _card_copy(frame, card, texts, erased, origin, ends, lh, where, bounds=None,
     img = paint.Image.fromarray(cv2.resize(cv2.cvtColor(copy, cv2.COLOR_BGRA2RGBA), (cw * s, ch * s),
                                            interpolation=cv2.INTER_LINEAR))
     draw = paint.ImageDraw.Draw(img)
-    for x, y, lines, size, weight, p, ink_, fg in texts:
+    for (x, y, lines, size, weight, p, ink_, fg, _), before in shifts:
         big = style.font(size * s, weight)
-        paint.draw_text(draw, (x + cx0 - x0) * s, (y + cy0 - y0) * s, lines, big, p * s, ink_, icons=icons, img=img,
-                        stroke=style.stroke(fg, big.size))
+        paint.draw_text(draw, (x + cx0 - x0) * s, (y + cy0 - y0 + before) * s, lines, big, p * s, ink_, icons=icons,
+                        img=img, stroke=style.stroke(fg, big.size))
     copy = paint.shrink(img)
     gap = int(0.25 * lh)
     top, bottom = bounds if bounds is not None else (0, h)
