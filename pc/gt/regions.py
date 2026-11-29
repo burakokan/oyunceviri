@@ -195,19 +195,22 @@ PICTURES_FROM = {"app": "1.5", "web": "1.7"}
 
 
 def is_bubble(rects, img=None):
-    """GTA 6's message bubble (a text from a contact): the sender's photo and name over the message, the name starting
-    right of where the message starts, on a light bubble (a notification: the photo left of both, name and message
-    one under the other, on a dark card - a badge on its photo, BuckMe's "b", read into the message's line moves that
-    line's start left too). img: the picture the rects are in."""
+    """A small picture by the sender's name, the message under both (its start well left of the name's): GTA 6's
+    message bubble (a text from a contact, light) and an app's notification (RydeMe's "Surge pricing", dark). A
+    contact's notification has its big photo left of both, name and message one under the other - a badge on that
+    photo (BuckMe's "b") read into the message's line moves the line's start left by less. img: unused."""
     if len(rects) < 2:
         return False
     first = min(rects, key=lambda r: r[1])
     lh = statistics.median(r[3] - r[1] for r in rects)
-    if first[0] - min(r[0] for r in rects if r is not first) <= 0.8 * lh:
-        return False
-    if img is None:
-        return True
-    line = max((r for r in rects if r is not first), key=lambda r: r[2] - r[0])
+    return first[0] - min(r[0] for r in rects if r is not first) > 1.15 * lh
+
+
+def light_card(rects, img):
+    """The message stands on a light card (a bubble, as wide as its text) - not on a dark notification card of a fixed
+    width."""
+    first = min(rects, key=lambda r: r[1])
+    line = max((r for r in rects if r is not first), key=lambda r: r[2] - r[0], default=first)
     return float(np.mean(paint.background(img, tuple(int(v) for v in line)))) > 110
 
 
@@ -1712,6 +1715,14 @@ class RegionTranslator:
                     if i not in chip]
             where, lh = photo_area(allr, snap)
             photo = phone.blob_box(snap, where, 0.9 * lh, 3.4 * lh)
+            if photo is None and is_bubble(allr):
+                # not found by its colours this time (a dark icon on the dark card): the small picture's place is
+                # known - by the name, where the message's lines start
+                name = min(allr, key=lambda r: r[1])
+                left = min(r[0] for r in allr if r is not name)
+                d = int(min(1.1 * (name[3] - name[1]), name[0] - left - 4))
+                if d > 8:
+                    photo = (int(left), int((name[1] + name[3]) / 2 - d / 2), d, d)
             lead = re.match(r"\s*⟦(\d+)\|•⟧", en)
             if lead and not is_bubble(allr, snap):
                 # that badge read as a picture in front of the message: it is copied with the photo
@@ -1738,7 +1749,7 @@ class RegionTranslator:
             # starts at 77.7 %; a message bubble is as wide as its text (a short message: a narrow bubble) - the
             # copy as wide, the Turkish written as wide as its English could go
             fh = self._size[1]
-            if is_bubble(allr, snap):
+            if is_bubble(allr, snap) and light_card(allr, snap):
                 card["edges"] = (min(r[0] for r in allr) - 0.008 * fw, 0.982 * fw - sx)
                 # a bubble's app icon at the right end of the name's line (BuckMe's)
                 first = min(allr, key=lambda r: r[1])
@@ -1746,6 +1757,10 @@ class RegionTranslator:
                                             first[3] + 0.8 * lh), 0.9 * lh, 3.4 * lh)
                 if app:
                     card["pictures"].append(app)
+            elif is_bubble(allr, snap):
+                # an app's notification (RydeMe): its small icon by its name (found by its colours), the card of the
+                # notifications' fixed width
+                card["edges"] = (0.777 * fw - sx, 0.982 * fw - sx)
             else:
                 card["edges"] = (0.777 * fw - sx, 0.982 * fw - sx)
                 # the notification's photo (every one has one: a contact, an app, a call's green phone): a
