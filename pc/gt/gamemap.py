@@ -404,8 +404,10 @@ def paint_card(frame, card, turkish, style=None, where="cover", bounds=None, avo
             centres = [(r[1] + r[3]) / 2 for r in b["rows"]]
             body_pitch = (centres[-1] - centres[0]) / (len(b["rows"]) - 1)
     # the card's inner right edge: where its lines reach (a label on the right: "LOW"); the map under the
-    # see-through card stops a walk along its colour too early
+    # see-through card stops a walk along its colour too early. A card of a known size: its edge less a margin.
     inner = max(r[2] for r in rects)
+    if card.get("edges"):
+        inner = max(inner, card["edges"][1] - 0.9 * lh)
     texts = []
     ends = []                   # where the painted parts reach (the card's copy must hold them)
     erased = []                 # where the English that is translated stood
@@ -551,6 +553,8 @@ def _card_copy(frame, card, texts, erased, origin, ends, lh, where, bounds=None,
     else:
         x0 = min(ux0 - 0.2 * lh, reach[0])
     x1 = max(ux1 + 0.2 * lh, reach[2])
+    if card.get("edges"):
+        x0, x1 = card["edges"][0], max(x1, card["edges"][1])
     y0, y1 = uy0 - 0.7 * lh, uy1 + 0.5 * lh
     x0, y0, x1, y1 = (int(round(v)) for v in (x0, y0, x1, y1))
     x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
@@ -558,6 +562,8 @@ def _card_copy(frame, card, texts, erased, origin, ends, lh, where, bounds=None,
     # the card's own drawings: what stands out clearly from its colour (its title, an icon, a sender's picture)
     region = frame[y0:y1, x0:x1].astype(np.float32)
     own = np.clip((np.abs(region - card_bg).max(axis=2) - 55) * 8, 0, 255)
+    if card.get("plain"):
+        own = _plain_own(frame, card, card_bg, region, (x0, y0, x1, y1))
     for e0, f0, e1, f1 in erased:       # the English that is translated: left out
         own[max(0, f0 - y0):max(0, f1 - y0), max(0, e0 - x0):max(0, e1 - x0)] = 0
     k = own[..., None] / 255
@@ -619,6 +625,34 @@ def _card_copy(frame, card, texts, erased, origin, ends, lh, where, bounds=None,
         if fits(y):
             return x0, int(y), copy
     return None                         # no room on either side: the Turkish goes over the English instead
+
+def _plain_own(frame, card, card_bg, region, rect):
+    """A see-through card over the scene (a message notification): of the picture only the card's own things are
+    taken over, not whatever of the scene shows through it - the kept line's letters (the sender's name, in the
+    letters' colour on the card's colour) and its pictures (the sender's photo, round). -> how much of each pixel
+    (0..255) comes from `region` (which gets the letters' clean colour where they are)."""
+    x0, y0, x1, y1 = rect
+    own = np.zeros(region.shape[:2], np.float32)
+    title = card.get("title")
+    if title is not None:
+        ink_ = paint.ink(frame, paint.tight(frame, title, card_bg), card_bg).astype(np.float32)
+        a0, b0 = max(int(title[0]) - 2, x0), max(int(title[1]) - 2, y0)
+        a1, b1 = min(int(title[2]) + 2, x1), min(int(title[3]) + 2, y1)
+        d = ink_ - card_bg
+        if a1 > a0 and b1 > b0 and float(d @ d) > 900:
+            px = frame[b0:b1, a0:a1].astype(np.float32) - card_bg
+            t = np.clip((px @ d) / float(d @ d), 0, 1)                    # from the card's colour to the letters'
+            off = np.linalg.norm(px - t[..., None] * d, axis=2)        # the scene behind: off that line
+            t[(off > 40) | (t < 0.15)] = 0
+            own[b0 - y0:b1 - y0, a0 - x0:a1 - x0] = t * 255
+            region[b0 - y0:b1 - y0, a0 - x0:a1 - x0] = ink_
+    for bx, by, bw, bh in card.get("pictures") or []:
+        ring = np.zeros(own.shape, np.uint8)
+        cv2.ellipse(ring, (int(bx + bw / 2 - x0), int(by + bh / 2 - y0)), (int(bw / 2), int(bh / 2)), 0, 0, 360, 255,
+                    -1, cv2.LINE_AA)
+        own = np.maximum(own, ring.astype(np.float32))
+    return own
+
 
 def _key(text):
     return "".join(ch for ch in text.casefold() if ch.isalnum())

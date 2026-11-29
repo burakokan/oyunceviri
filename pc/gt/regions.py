@@ -74,6 +74,10 @@ CHECK_EVERY = 0.15          # s between looks at the areas
 MIN_READ_GAP = 0.35         # s between two readings of the same area
 REREAD_SECONDS = 2.5        # read again at least this often while a translation is shown
 EMPTY_READS_TO_HIDE = 2
+# A text that keeps changing is not a notification / hint box: a live stream's comments scrolling by, shop signs going
+# past while driving. BUSY_COUNT new texts within BUSY_WINDOW s: the area shows nothing until its text has stood still
+# for BUSY_HOLD s.
+BUSY_WINDOW, BUSY_COUNT, BUSY_HOLD = 6.0, 3, 10.0
 MIN_SCORE = 0.6
 SMALL_ROW = 28              # px: rows lower than this are enlarged x2 before reading
 CACHE_FILE = ROOT / "region_cache.json"
@@ -162,6 +166,21 @@ def keep_reading(a, english, paragraph):
         else:
             kept.append(block)
     return "\n".join(kept), why
+
+
+def box_shape(kind, english):
+    """Why a reading is not what the area is for, or "": a message notification has its sender (or app) on a short
+    first line and the message under it; a hint box is a sentence or more (a sign: "Dakins Deli", "cospace")."""
+    blocks = [b for b in english.split("\n") if TOKEN.sub(" ", b).strip()]
+    words = len(re.findall(r"[^\W\d_]{2,}", TOKEN.sub(" ", english)))
+    if kind == "phone":
+        if len(blocks) < 2 or len(TOKEN.sub(" ", blocks[0]).split()) > 4:
+            return "bildirim değil"
+    elif kind == "hint" and words < 3:
+        return "kısa yazı"
+    elif kind == "objective" and words < 2:
+        return "kısa yazı"
+    return ""
 
 
 def area_cfg(cfg, kind):
@@ -471,10 +490,11 @@ def compose(rows, paragraph):
 
 
 def same_text(a, b):
-    """Two readings of the same box (small OCR differences allowed, the icons must match)."""
+    """Two readings of the same box (small OCR differences allowed; a picture read once and missed once is the same
+    box)."""
     if a == b:
         return True
-    if not a or not b or len(TOKEN.findall(a)) != len(TOKEN.findall(b)):
+    if not a or not b:
         return False
     na, nb = normalize(TOKEN.sub(" ", a)), normalize(TOKEN.sub(" ", b))
     return fuzz.ratio(na, nb) >= 92
@@ -556,6 +576,9 @@ class Area:
         self.row_texts = []
         self.patch = None
         self.xh = None          # how high the English small letters are (px): the Turkish ones as high on the TV
+        self.news = deque()     # when new texts were read (BUSY_*)
+        self.busy_until = 0.0
+        self.busy_text = ""
 
 
 class RegionTranslator:
@@ -795,6 +818,8 @@ class RegionTranslator:
                     icons[n] = phone.png_b64(pic)
                     english = f"⟦{n}|•⟧ " + english
         kept, skipped = keep_reading(self.area(kind), english, KINDS[kind]["paragraph"])
+        if kept and box_shape(kind, kept):
+            kept, skipped = "", box_shape(kind, kept)
         self._note(kind, crop, rows, "" if kept else skipped)
         if skipped and english != a.skipped:
             a.skipped = english
@@ -814,6 +839,8 @@ class RegionTranslator:
             a.candidate = english       # read it once more before translating (a box still fading in)
             return
         a.candidate = ""
+        if self._busy(kind, a, english, now):
+            return
         x0, y0 = origin
         rows = [r for r in rows if r.get("ok", True)]
         rect = (x0 + min(r["rect"][0] for r in rows), y0 + min(r["rect"][1] for r in rows),
@@ -825,7 +852,10 @@ class RegionTranslator:
         fh, fw = frame.shape[:2]
         m = int(3 * max(r["rect"][3] - r["rect"][1] for r in rows))
         sx, sy = max(0, rect[0] - m), max(0, rect[1] - m)
-        snap = (frame[sy:min(fh, rect[3] + m), sx:min(fw, rect[2] + m)].copy(), (sx, sy))
+        ex = min(fw, rect[2] + m)
+        if kind == "phone":
+            sx, ex = min(sx, int(0.75 * fw)), fw        # GTA 6's message card reaches further than its text
+        snap = (frame[sy:min(fh, rect[3] + m), sx:ex].copy(), (sx, sy))
         row_rects = [(x0 + r["rect"][0], y0 + r["rect"][1], x0 + r["rect"][2], y0 + r["rect"][3]) for r in rows]
         row_texts = [" ".join(p for p in r["pieces"] if isinstance(p, str)).strip() for r in rows]
         heights = []
@@ -847,6 +877,21 @@ class RegionTranslator:
             if self.area(kind).get("place") == "subtitle":
                 self._area_line(kind, english, a.tr)
             self._send()
+
+    def _busy(self, kind, a, english, now):
+        """A new text read twice: is the area's text changing all the time (BUSY_*)? Then nothing is shown."""
+        if now < a.busy_until and same_text(english, a.busy_text):
+            return True                 # the same text as when it last changed: wait for it to stand still
+        a.news.append(now)
+        while a.news and now - a.news[0] > BUSY_WINDOW:
+            a.news.popleft()
+        if len(a.news) >= BUSY_COUNT or now < a.busy_until:
+            if now >= a.busy_until:
+                self._log(kind, skip="sürekli değişiyor", en=english)
+            a.busy_until, a.busy_text = now + BUSY_HOLD, english
+            self._hide(kind)
+            return True
+        return False
 
     def _hide(self, kind):
         a = self._areas[kind]
@@ -1059,8 +1104,11 @@ class RegionTranslator:
             self._phone_show(self._phone_panel(corners, view))
 
     def _translate_phone(self, english, title=None):
-        """A phone message: DeepL first, then Gemma 4 (both told it is a text message in GTA 6), then the pack /
+        """A phone message: the game pack, then DeepL, then Gemma 4 (both told it is a text message in GTA 6), then the
         local model."""
+        packed = self._pack(english)
+        if packed:
+            return packed
         context = self._context("phone") + (f" Chat: {title}." if title else "")
         turkish, used = self._online_or_ai(english, context, "These are text messages on a character's phone, "
                                            "written informally between friends: keep them casual and short.")
@@ -1259,11 +1307,15 @@ class RegionTranslator:
         self._map_show({"en": english, "tr": text, "boxes": [paint.tv_box("gta_map", *got, w, h)]})
 
     def _translate_map(self, english, tag=False):
-        """A map card's text: the game's usual labels, then DeepL, then Gemma 4 (both told it is a map card in GTA 6),
-        then a pack, then the local model."""
+        """A map card's text: the game's usual labels, the game pack, then DeepL, then Gemma 4 (both told it is a map
+        card in GTA 6), then the local model."""
         known = gamemap.label(english)
         if known:
             return known, "sözlük"
+        if not tag:
+            packed = self._pack(english)
+            if packed:
+                return packed
         if tag:
             english = english.capitalize()      # in capitals DeepL takes a word for a name and leaves it ("STYLE")
         turkish, used = self._online_or_ai(
@@ -1274,10 +1326,6 @@ class RegionTranslator:
             if self.engine is not None and not tag:
                 turkish = self.engine.polish(TOKEN.sub(" ", english).strip(), turkish, self.cfg)
             return restore_tokens(english, turkish), used
-        if self.engine is not None and not tag:
-            hit = self.engine.pack_hit(english, self.cfg)
-            if hit:
-                return hit.turkish, f"Paket · {hit.pack.title}"
         if self.engine is None:
             return english, "yok"
         # the local model keeps "[1]" better than other marks
@@ -1328,16 +1376,31 @@ class RegionTranslator:
             via.add(used)
         return "\n".join(out), " + ".join(sorted(via))
 
+    def _pack(self, english):
+        """The game pack's line for a text (pictures only at its start / end are kept there) -> (turkish, which) or
+        None."""
+        if self.engine is None:
+            return None
+        m = re.match(r"^((?:\s*⟦\d+(?:\|[^⟧]*)?⟧)*)(.*?)((?:\s*⟦\d+(?:\|[^⟧]*)?⟧)*)\s*$", english, re.S)
+        head, mid, tail = m.groups() if m else ("", english, "")
+        mid = mid.strip()
+        if len(mid) < 2 or TOKEN.search(mid):
+            return None
+        hit = self.engine.pack_hit(mid, self.cfg)
+        if not hit:
+            return None
+        bare = lambda s: " ".join(f"⟦{n}⟧" for n in re.findall(r"⟦(\d+)", s))
+        return " ".join(x for x in (bare(head), hit.turkish.strip(), bare(tail)) if x), f"Paket · {hit.pack.title}"
+
     def _translate_block(self, kind, english, online=True):
-        """An area's text: DeepL, then Gemma 4 (both told it is GTA 6 and what kind of text), then a pack, then the
-        local model."""
+        """An area's text: the game pack, then DeepL, then Gemma 4 (both told it is GTA 6 and what kind of text), then
+        the local model."""
         plain = TOKEN.sub(" ", english).strip()
+        packed = self._pack(english)
+        if packed:
+            return packed
         turkish, used = (self._online_or_ai(english, self._context(kind), KINDS[kind].get("what", ""))
                          if online else (None, ""))
-        if turkish is None and not TOKEN.search(english) and self.engine is not None:
-            hit = self.engine.pack_hit(english, self.cfg)
-            if hit:
-                return hit.turkish, f"Paket · {hit.pack.title}"
         if turkish is None:
             # The local model keeps "[1]" better than other marks.
             marked = TOKEN.sub(lambda m: f"[{m.group(1)}]", english)
@@ -1470,6 +1533,21 @@ class RegionTranslator:
             pairs = [(a.english.replace("\n", " "), a.tr.replace("\n", " "))]
         en = " ".join(e for e, _ in pairs)
         tr = " ".join(t for _, t in pairs)
+        photo = None
+        if kind == "phone":
+            # the sender's photo (its token stands first in the English): in the card's copy where it was, not in
+            # the text
+            first = re.match(r"\s*⟦(\d+)\|•⟧", a.english)
+            if first:
+                n = first.group(1)
+                en = re.sub(rf"⟦{n}(?:\|[^⟧]*)?⟧\s*", "", en).strip()
+                tr = re.sub(rf"⟦{n}(?:\|[^⟧]*)?⟧\s*", "", tr).strip()
+            allr = [(x0 - sx, y0 - sy, x1 - sx, y1 - sy) for x0, y0, x1, y1 in a.row_rects]
+            fx0, fy0 = min(r[0] for r in allr), min(r[1] for r in allr)
+            lh = statistics.median(r[3] - r[1] for r in allr)
+            photo = phone.blob_box(snap, (fx0 - 3.2 * lh, fy0 - 0.8 * lh, fx0 - 2, fy0 + 2.6 * lh), 0.9 * lh, 3.4 * lh)
+        if not en or not tr:
+            return None
         # the button icons ("⟦1⟧") drawn in the Turkish as they were in the English
         icons = {}
         for n, png in (a.icons or {}).items():
@@ -1477,7 +1555,15 @@ class RegionTranslator:
             if pic is not None and pic.ndim == 3 and pic.shape[2] == 4:
                 icons[n] = pic
         # left_room: a message notification's sender picture stands left of its texts
-        card = {"blocks": [{"kind": "body", "text": en, "rows": rows}], "icons": icons, "left_room": 2.6}
+        # plain: a box of the card's colour; of the picture only the sender's name and photo are taken over (the
+        # scene seen through the game's see-through card stays out)
+        card = {"blocks": [{"kind": "body", "text": en, "rows": rows}], "icons": icons, "left_room": 2.6,
+                "plain": True, "pictures": [photo] if photo else []}
+        fw = self._size[0]
+        if kind == "phone" and 0.79 * fw <= min(r[0] for r in a.row_rects) <= 0.86 * fw:
+            # GTA 6's message card stands from 77.7 % to 98.2 % of the width: the copy as wide, the Turkish written
+            # as wide as its English could go
+            card["edges"] = (0.777 * fw - sx, 0.982 * fw - sx)
         named = [a.row_rects[i] for i in sorted(keep)]
         if named:
             # the sender's name (and its picture beside it) belong to the card: a copy of the card has them too

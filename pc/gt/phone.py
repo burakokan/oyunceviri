@@ -378,8 +378,21 @@ def _picture(img, rect, bg):
 def _blob(img, area, lo, hi):
     """The biggest roughly square picture (a profile photo) in an area of the screen -> BGRA with a round edge, or
     None. lo / hi: its smallest / biggest size in px."""
+    box = blob_box(img, area, lo, hi)
+    if box is None:
+        return None
+    bx, by, bw, bh = box
+    pic = img[by:by + bh, bx:bx + bw]
+    alpha = np.zeros((bh, bw), np.uint8)
+    cv2.ellipse(alpha, (bw // 2, bh // 2), (bw // 2, bh // 2), 0, 0, 360, 255, -1, cv2.LINE_AA)
+    return np.dstack([pic, alpha])
+
+
+def blob_box(img, area, lo, hi):
+    """Where that picture is: (x, y, w, h) in img's pixels, or None."""
     x0, y0, x1, y1 = (int(v) for v in area)
-    crop = img[max(0, y0):max(0, y1), max(0, x0):max(0, x1)]
+    ox, oy = max(0, x0), max(0, y0)
+    crop = img[oy:max(0, y1), ox:max(0, x1)]
     if crop.size == 0:
         return None
     bg = np.median(crop.reshape(-1, 3), axis=0).astype(np.float32)
@@ -395,10 +408,7 @@ def _blob(img, area, lo, hi):
     if best is None:
         return None
     bx, by, bw, bh = best
-    pic = crop[by:by + bh, bx:bx + bw]
-    alpha = np.zeros((bh, bw), np.uint8)
-    cv2.ellipse(alpha, (bw // 2, bh // 2), (bw // 2, bh // 2), 0, 0, 360, 255, -1, cv2.LINE_AA)
-    return np.dstack([pic, alpha])
+    return int(ox + bx), int(oy + by), int(bw), int(bh)
 
 
 def _avatar(img, first_row):
