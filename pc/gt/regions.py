@@ -176,6 +176,8 @@ def box_shape(kind, english):
     if kind == "phone":
         if len(blocks) < 2 or len(TOKEN.sub(" ", blocks[0]).split()) > 4:
             return "bildirim değil"
+        if any(re.match(r"\s*⟦\d+\|•⟧\s*[a-zçğıöşü]", b) for b in blocks[1:]):
+            return "yarım okundu"
     elif kind == "hint" and words < 3:
         return "kısa yazı"
     elif kind == "objective" and words < 2:
@@ -242,10 +244,17 @@ def shown_rows(kind, rows, english):
     kept = [r for r in ok if " ".join(p for p in r["pieces"] if isinstance(p, str)).strip() == ""
             or " ".join(" ".join(p for p in r["pieces"] if isinstance(p, str)).split()) in flat]
     ok = kept or ok
-    if kind == "phone" and len(ok) >= 3:
+    def text(r):
+        return " ".join(p for p in r["pieces"] if isinstance(p, str)).strip()
+
+    # the message's lines (not the name, not a sent message's "→ Lucia" under the bubble): where most of them start
+    lines = [r for r in ok[1:] if not text(r).startswith(("→", "->"))]
+    if kind == "phone" and len(lines) >= 2:
         lh = statistics.median(r["rect"][3] - r["rect"][1] for r in ok)
-        left = statistics.median(r["rect"][0] for r in ok[1:])
-        ok = [dict(r, rect=(left, *r["rect"][1:])) if r["rect"][0] < left - 0.8 * lh else r for r in ok]
+        left = sorted(r["rect"][0] for r in lines)[1]
+        ids = {id(r) for r in lines}
+        ok = [dict(r, rect=(left, *r["rect"][1:])) if id(r) in ids and r["rect"][0] < left - 0.8 * lh else r
+              for r in ok]
     return ok
 
 
@@ -1616,6 +1625,8 @@ class RegionTranslator:
         snap, (sx, sy) = a.snap
         texts = a.row_texts
         keep = {i for i, t in enumerate(texts) if t.lstrip().startswith(("→", "->"))}
+        # a sent message's "→ Lucia" stands on a little card of its own under the bubble: not part of the copy
+        chip = set(keep) if kind == "phone" else set()
         if kind == "phone" and len(texts) >= 2 and _NAME_LINE.match(texts[0].strip()):
             keep.add(0)
         rows = [(x0 - sx, y0 - sy, x1 - sx, y1 - sy) for i, (x0, y0, x1, y1) in enumerate(a.row_rects)
@@ -1643,7 +1654,8 @@ class RegionTranslator:
                 n = first.group(1)
                 en = re.sub(rf"⟦{n}(?:\|[^⟧]*)?⟧\s*", "", en).strip()
                 tr = re.sub(rf"⟦{n}(?:\|[^⟧]*)?⟧\s*", "", tr).strip()
-            allr = [(x0 - sx, y0 - sy, x1 - sx, y1 - sy) for x0, y0, x1, y1 in a.row_rects]
+            allr = [(x0 - sx, y0 - sy, x1 - sx, y1 - sy) for i, (x0, y0, x1, y1) in enumerate(a.row_rects)
+                    if i not in chip]
             where, lh = photo_area(allr)
             photo = phone.blob_box(snap, where, 0.9 * lh, 3.4 * lh)
         if not en or not tr:
@@ -1676,23 +1688,27 @@ class RegionTranslator:
                     card["pictures"].append(app)
             else:
                 card["edges"] = (0.777 * fw - sx, 0.982 * fw - sx)
-                if photo:
-                    # the notification's photo: a circle of a fixed size just left of the texts, in the middle of
-                    # them (found by its colours it can come out too small - a dark photo on the dark card - or
-                    # grown together with a call's badge or a road line behind the card)
-                    d = 0.0593 * fh
-                    x1 = min(r[0] for r in allr) - 0.0093 * fh
-                    cy = (min(r[1] for r in allr) + max(r[3] for r in allr)) / 2
-                    photo = (int(round(x1 - d)), int(round(cy - d / 2)), int(round(d)), int(round(d)))
-                    card["pictures"] = [photo]
-                    badge = phone.badge_box(snap, photo)
-                    if badge:
-                        card["pictures"].append(badge)
-        named = [a.row_rects[i] for i in sorted(keep)]
+                # the notification's photo (every one has one: a contact, an app, a call's green phone): a
+                # circle of a fixed size just left of the texts, in the middle of them (found by its colours it
+                # came out too small - a dark photo on the dark card -, not at all, or grown together with a
+                # call's badge or the pavement behind the card)
+                d = 0.0593 * fh
+                x1 = min(r[0] for r in allr) - 0.0093 * fh
+                cy = (min(r[1] for r in allr) + max(r[3] for r in allr)) / 2
+                photo = (int(round(x1 - d)), int(round(cy - d / 2)), int(round(d)), int(round(d)))
+                card["pictures"] = [photo]
+                badge = phone.badge_box(snap, photo)
+                if badge:
+                    card["pictures"].append(badge)
+        named = [a.row_rects[i] for i in sorted(keep) if i not in chip]
         if named:
             # the sender's name (and its picture beside it) belong to the card: a copy of the card has them too
             card["title"] = (min(r[0] for r in named) - sx, min(r[1] for r in named) - sy,
                              max(r[2] for r in named) - sx, max(r[3] for r in named) - sy)
+            if kind == "phone" and card.get("edges") and is_bubble(allr):
+                # the name's whole line, to the bubble's edge: the read ticks of a sent message too
+                t = card["title"]
+                card["title"] = (t[0], t[1], max(t[2], int(card["edges"][1] - 0.4 * lh)), t[3])
         avoid = None
         if kind == "objective":
             # the objective's copy must not cover the subtitles over it

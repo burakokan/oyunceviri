@@ -641,6 +641,7 @@ def _plain_own(frame, card, card_bg, region, rect):
     (0..255) comes from `region` (which gets the letters' clean colour where they are)."""
     x0, y0, x1, y1 = rect
     own = np.zeros(region.shape[:2], np.float32)
+    seen = region.copy()            # the pictures as they are (the title's line may run through an app's icon)
     title = card.get("title")
     if title is not None:
         ink_ = paint.ink(frame, paint.tight(frame, title, card_bg), card_bg).astype(np.float32)
@@ -659,6 +660,7 @@ def _plain_own(frame, card, card_bg, region, rect):
         cv2.ellipse(ring, (int(bx + bw / 2 - x0), int(by + bh / 2 - y0)), (int(bw / 2), int(bh / 2)), 0, 0, 360, 255,
                     -1, cv2.LINE_AA)
         own = np.maximum(own, ring.astype(np.float32))
+        region[ring > 0] = seen[ring > 0]
     return own
 
 
