@@ -425,6 +425,30 @@ def blob_box(img, area, lo, hi):
     return int(ox + bx), int(oy + by), int(bw), int(bh)
 
 
+def badge_box(img, photo):
+    """A small round badge on a photo's lower right edge (a call's green phone, BuckMe's "b") -> (x, y, w, h) or
+    None."""
+    x, y, d, _ = photo
+    x0, y0 = max(0, int(x + 0.45 * d)), max(0, int(y + 0.45 * d))
+    crop = img[y0:int(y + 1.3 * d), x0:int(x + 1.3 * d)]
+    if crop.shape[0] < 8 or crop.shape[1] < 8:
+        return None
+    grey = cv2.medianBlur(cv2.cvtColor(np.ascontiguousarray(crop), cv2.COLOR_BGR2GRAY), 3)
+    found = cv2.HoughCircles(grey, cv2.HOUGH_GRADIENT, dp=1, minDist=4, param1=100, param2=14,
+                             minRadius=max(2, int(0.14 * d)), maxRadius=int(0.26 * d))
+    if found is None:
+        return None
+    cx0, cy0 = x + d / 2, y + d / 2
+    for cx, cy, r in found[0][:5]:
+        cx, cy = float(cx) + x0, float(cy) + y0
+        dist = ((cx - cx0) ** 2 + (cy - cy0) ** 2) ** 0.5
+        # on the photo's edge, lower right, standing out from it
+        if 0.3 * d <= dist <= 0.62 * d and cx > cx0 and cy > cy0 and cx + r > x + d:
+            r = float(r) + 1.5
+            return int(round(cx - r)), int(round(cy - r)), int(round(2 * r)), int(round(2 * r))
+    return None
+
+
 def _avatar(img, first_row):
     """The sender's picture left of a message (a group chat, the chat list) -> BGRA or None."""
     x0, y0, x1, y1 = first_row

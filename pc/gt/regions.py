@@ -1640,16 +1640,32 @@ class RegionTranslator:
                 "plain": True, "pictures": [photo] if photo else []}
         fw = self._size[0]
         if kind == "phone" and 0.775 * fw <= min(r[0] for r in a.row_rects) <= 0.86 * fw:
-            # GTA 6's message card and message bubble stand from 77.7 % to 98.2 % of the width: the copy as wide,
-            # the Turkish written as wide as its English could go
-            card["edges"] = (0.777 * fw - sx, 0.982 * fw - sx)
+            # GTA 6's cards at the bottom right end at 98.2 % of the width: a notification (a call, a delivery)
+            # starts at 77.7 %; a message bubble is as wide as its text (a short message: a narrow bubble) - the
+            # copy as wide, the Turkish written as wide as its English could go
+            fh = self._size[1]
             if is_bubble(allr):
+                card["edges"] = (min(r[0] for r in allr) - 0.008 * fw, 0.982 * fw - sx)
                 # a bubble's app icon at the right end of the name's line (BuckMe's)
                 first = min(allr, key=lambda r: r[1])
                 app = phone.blob_box(snap, (card["edges"][1] - 2.6 * lh, first[1] - 0.8 * lh, card["edges"][1],
                                             first[3] + 0.8 * lh), 0.9 * lh, 3.4 * lh)
                 if app:
                     card["pictures"].append(app)
+            else:
+                card["edges"] = (0.777 * fw - sx, 0.982 * fw - sx)
+                if photo:
+                    # the notification's photo: a circle of a fixed size just left of the texts, in the middle of
+                    # them (found by its colours it can come out too small - a dark photo on the dark card - or
+                    # grown together with a call's badge or a road line behind the card)
+                    d = 0.0593 * fh
+                    x1 = min(r[0] for r in allr) - 0.0093 * fh
+                    cy = (min(r[1] for r in allr) + max(r[3] for r in allr)) / 2
+                    photo = (int(round(x1 - d)), int(round(cy - d / 2)), int(round(d)), int(round(d)))
+                    card["pictures"] = [photo]
+                    badge = phone.badge_box(snap, photo)
+                    if badge:
+                        card["pictures"].append(badge)
         named = [a.row_rects[i] for i in sorted(keep)]
         if named:
             # the sender's name (and its picture beside it) belong to the card: a copy of the card has them too
