@@ -178,6 +178,8 @@ def box_shape(kind, english):
             return "bildirim değil"
         if any(re.match(r"\s*⟦\d+\|•⟧\s*[a-zçğıöşü]", b) for b in blocks[1:]):
             return "yarım okundu"
+        if not re.search(r"[^\W\d_]{2,}", TOKEN.sub(" ", " ".join(blocks[1:]))):
+            return "bildirim değil"         # a call's timer ("00:12")
     elif kind == "hint" and words < 3:
         return "kısa yazı"
     elif kind == "objective" and words < 2:
@@ -185,24 +187,30 @@ def box_shape(kind, english):
     return ""
 
 
-def is_bubble(rects):
+def is_bubble(rects, img=None):
     """GTA 6's message bubble (a text from a contact): the sender's photo and name over the message, the name starting
-    right of where the message starts (a notification: the photo left of both, name and message one under the
-    other)."""
+    right of where the message starts, on a light bubble (a notification: the photo left of both, name and message
+    one under the other, on a dark card - a badge on its photo, BuckMe's "b", read into the message's line moves that
+    line's start left too). img: the picture the rects are in."""
     if len(rects) < 2:
         return False
     first = min(rects, key=lambda r: r[1])
     lh = statistics.median(r[3] - r[1] for r in rects)
-    return first[0] - min(r[0] for r in rects if r is not first) > 0.8 * lh
+    if first[0] - min(r[0] for r in rects if r is not first) <= 0.8 * lh:
+        return False
+    if img is None:
+        return True
+    line = max((r for r in rects if r is not first), key=lambda r: r[2] - r[0])
+    return float(np.mean(paint.background(img, tuple(int(v) for v in line)))) > 110
 
 
-def photo_area(rects):
+def photo_area(rects, img=None):
     """Where a message card's sender photo is looked for (x0, y0, x1, y1) and the rows' height: left of its first line
     (the sender's name); a notification's photo reaches down beside the message too."""
     first = min(rects, key=lambda r: r[1])
     lh = statistics.median(r[3] - r[1] for r in rects)
     x0, y0, _, y1 = first
-    if is_bubble(rects):
+    if is_bubble(rects, img):
         return (x0 - 2.4 * lh, y0 - 0.8 * lh, x0 - 2, y1 + 0.8 * lh), lh
     return (x0 - 3.2 * lh, y0 - 0.8 * lh, x0 - 2, y0 + 2.6 * lh), lh
 
@@ -892,7 +900,7 @@ class RegionTranslator:
             # a message notification: the sender's picture left of its texts, in front of the first line (the sender)
             ok_rows = [r for r in rows if r.get("ok", True)]
             if ok_rows:
-                where, lh = photo_area([r["rect"] for r in ok_rows])
+                where, lh = photo_area([r["rect"] for r in ok_rows], crop)
                 pic = phone._blob(crop, where, 0.9 * lh, 3.4 * lh)
                 if pic is not None:
                     n = str(max([int(k) for k in icons] + [0]) + 1)
@@ -1629,7 +1637,18 @@ class RegionTranslator:
         chip = set(keep) if kind == "phone" else set()
         if kind == "phone" and len(texts) >= 2 and _NAME_LINE.match(texts[0].strip()):
             keep.add(0)
-        rows = [(x0 - sx, y0 - sy, x1 - sx, y1 - sy) for i, (x0, y0, x1, y1) in enumerate(a.row_rects)
+        rects = list(a.row_rects)
+        if kind == "phone" and 0 in keep:
+            body = [i for i in range(len(rects)) if i not in keep]
+            pts = [(r[0] - sx, r[1] - sy, r[2] - sx, r[3] - sy) for i, r in enumerate(rects) if i not in chip]
+            if body and not is_bubble(pts, snap):
+                # a notification's name and message start at the same place: a badge on its photo (BuckMe's "b")
+                # read into the message's line moved the message's start - and the photo placed from it - left
+                nx, lh0 = rects[0][0], rects[0][3] - rects[0][1]
+                for i in body:
+                    if nx - 1.5 * lh0 < rects[i][0] < nx - 2:
+                        rects[i] = (nx, *rects[i][1:])
+        rows = [(x0 - sx, y0 - sy, x1 - sx, y1 - sy) for i, (x0, y0, x1, y1) in enumerate(rects)
                 if i not in keep]
         if not rows:
             return None
@@ -1654,13 +1673,19 @@ class RegionTranslator:
                 n = first.group(1)
                 en = re.sub(rf"⟦{n}(?:\|[^⟧]*)?⟧\s*", "", en).strip()
                 tr = re.sub(rf"⟦{n}(?:\|[^⟧]*)?⟧\s*", "", tr).strip()
-            allr = [(x0 - sx, y0 - sy, x1 - sx, y1 - sy) for i, (x0, y0, x1, y1) in enumerate(a.row_rects)
+            allr = [(x0 - sx, y0 - sy, x1 - sx, y1 - sy) for i, (x0, y0, x1, y1) in enumerate(rects)
                     if i not in chip]
-            where, lh = photo_area(allr)
+            where, lh = photo_area(allr, snap)
             photo = phone.blob_box(snap, where, 0.9 * lh, 3.4 * lh)
+            lead = re.match(r"\s*⟦(\d+)\|•⟧", en)
+            if lead and not is_bubble(allr, snap):
+                # that badge read as a picture in front of the message: it is copied with the photo
+                n = lead.group(1)
+                en = re.sub(rf"⟦{n}(?:\|[^⟧]*)?⟧\s*", "", en).strip()
+                tr = re.sub(rf"⟦{n}(?:\|[^⟧]*)?⟧\s*", "", tr).strip()
         if not en or not tr:
             return None
-        size = self._letter_size(kind, a, snap, sx, sy, keep)
+        size = self._letter_size(kind, a, rects, snap, sx, sy, keep)
         # the button icons ("⟦1⟧") drawn in the Turkish as they were in the English
         icons = {}
         for n, png in (a.icons or {}).items():
@@ -1673,12 +1698,12 @@ class RegionTranslator:
         card = {"blocks": [{"kind": "body", "text": en, "rows": rows}], "icons": icons, "left_room": 2.6,
                 "plain": True, "pictures": [photo] if photo else [], "size": size}
         fw = self._size[0]
-        if kind == "phone" and 0.775 * fw <= min(r[0] for r in a.row_rects) <= 0.95 * fw:
+        if kind == "phone" and 0.775 * fw <= min(r[0] for r in rects) <= 0.95 * fw:
             # GTA 6's cards at the bottom right end at 98.2 % of the width: a notification (a call, a delivery)
             # starts at 77.7 %; a message bubble is as wide as its text (a short message: a narrow bubble) - the
             # copy as wide, the Turkish written as wide as its English could go
             fh = self._size[1]
-            if is_bubble(allr):
+            if is_bubble(allr, snap):
                 card["edges"] = (min(r[0] for r in allr) - 0.008 * fw, 0.982 * fw - sx)
                 # a bubble's app icon at the right end of the name's line (BuckMe's)
                 first = min(allr, key=lambda r: r[1])
@@ -1700,12 +1725,12 @@ class RegionTranslator:
                 badge = phone.badge_box(snap, photo)
                 if badge:
                     card["pictures"].append(badge)
-        named = [a.row_rects[i] for i in sorted(keep) if i not in chip]
+        named = [rects[i] for i in sorted(keep) if i not in chip]
         if named:
             # the sender's name (and its picture beside it) belong to the card: a copy of the card has them too
             card["title"] = (min(r[0] for r in named) - sx, min(r[1] for r in named) - sy,
                              max(r[2] for r in named) - sx, max(r[3] for r in named) - sy)
-            if kind == "phone" and card.get("edges") and is_bubble(allr):
+            if kind == "phone" and card.get("edges") and is_bubble(allr, snap):
                 # the name's whole line, to the bubble's edge: the read ticks of a sent message too
                 t = card["title"]
                 card["title"] = (t[0], t[1], max(t[2], int(card["edges"][1] - 0.4 * lh)), t[3])
@@ -1722,13 +1747,17 @@ class RegionTranslator:
         x, y, pic = got
         return sx + x, sy + y, pic
 
-    def _letter_size(self, kind, a, snap, sx, sy, keep):
+    def _letter_size(self, kind, a, rects, snap, sx, sy, keep):
         """The font size (px) at which the chosen font writes the English lines as wide as the game wrote them, or
-        None: the Turkish letters then look as big as the English ones."""
+        None: the Turkish letters then look as big as the English ones. Lines with a picture in them only when there
+        is no other."""
         fnt = self.game_style(kind).font(100, "regular")
+        plain = [i for i in range(len(rects)) if i not in keep and len(a.row_texts[i]) >= 8
+                 and not (a.row_icons[i] if i < len(a.row_icons) else True)]
+        use = plain or [i for i in range(len(rects)) if i not in keep and len(a.row_texts[i]) >= 8]
         got = []
-        for i, (rect, text) in enumerate(zip(a.row_rects, a.row_texts)):
-            if i in keep or (a.row_icons[i] if i < len(a.row_icons) else True) or len(text) < 8:
+        for i, (rect, text) in enumerate(zip(rects, a.row_texts)):
+            if i not in use:
                 continue
             r = (rect[0] - sx, rect[1] - sy, rect[2] - sx, rect[3] - sy)
             tight = paint.tight(snap, r, paint.background(snap, r))
