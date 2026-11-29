@@ -100,8 +100,10 @@ DEFAULTS = {
         # notifications bottom right (Turkish at the top, faint box), the objective under the subtitles (off).
         "hint": {"enabled": True, "roi": [0.0096, 0.2313, 0.2443, 0.3094], "filter": "dark_box", "text_min": 178,
                  "bg_max": 73, "skip_menus": True, "ignore": [],
-                 "place": "game", "offset": 8, "align": "left", "size": 101, "fg": "#FFFFFF", "bg": "#10151C",
-                 "opacity": 92, "keep_lines": True, "game": {"position": "above"}},
+                 # a box under the English with the button icons, its letters as big as the English ones (a longer
+                 # Turkish text takes more lines)
+                 "place": "below", "offset": 8, "align": "left", "size": 100, "fg": "#FFFFFF", "bg": "#10151C",
+                 "opacity": 92, "keep_lines": False, "game": {"position": "above"}},
         "phone": {"enabled": True, "roi": [0.7707, 0.7781, 0.2293, 0.2219], "filter": "plain", "text_min": 219,
                   "bg_max": 80, "skip_menus": True, "ignore": ["STUDIO [0] SELECT [X] BACK"],
                   # the game's way: a Turkish copy of the card (the sender's picture and name too) over the English
@@ -171,12 +173,16 @@ def _diff(cfg, base):
 
 # 1 (1.2.0): the GTA 6 phone beside the phone in bubbles, map cards and the areas as a Turkish copy over the English
 # (under it when there is no room), all of them on.
-LOOK_REV = 1
-_RESET = [("regions", "gta_phone", "enabled"), ("regions", "gta_phone", "place"),
-          ("regions", "gta_map", "enabled"), ("regions", "gta_map", "place"), ("regions", "gta_map", "game", "position"),
-          ("regions", "phone", "enabled"), ("regions", "phone", "place"), ("regions", "phone", "game", "position"),
-          ("regions", "hint", "enabled"), ("regions", "hint", "place"), ("regions", "hint", "game", "position"),
-          ("regions", "objective", "place"), ("regions", "objective", "game", "position")]
+# 2: the hint box back to a box under the English with its icons, letters as big as the English ones.
+LOOK_REV = 2
+_RESETS = {
+    1: [("regions", "gta_phone", "enabled"), ("regions", "gta_phone", "place"),
+        ("regions", "gta_map", "enabled"), ("regions", "gta_map", "place"), ("regions", "gta_map", "game", "position"),
+        ("regions", "phone", "enabled"), ("regions", "phone", "place"), ("regions", "phone", "game", "position"),
+        ("regions", "hint", "enabled"), ("regions", "hint", "place"), ("regions", "hint", "game", "position"),
+        ("regions", "objective", "place"), ("regions", "objective", "game", "position")],
+    2: [("regions", "hint", "place"), ("regions", "hint", "keep_lines"), ("regions", "hint", "size")],
+}
 
 
 def load():
@@ -184,9 +190,10 @@ def load():
     saved = {}
     if CONFIG_PATH.exists():
         saved = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    if int(saved.get("look_rev", 0)) < LOOK_REV:
+    rev = int(saved.get("look_rev", 0))
+    if rev < LOOK_REV:
         # once: the user's own choices for these go, the new defaults apply (the rest of the settings stay)
-        for path in _RESET:
+        for path in [p for r, paths in _RESETS.items() if r > rev for p in paths]:
             d = saved
             for k in path[:-1]:
                 d = d.get(k) if isinstance(d, dict) else None

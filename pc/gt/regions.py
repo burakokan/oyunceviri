@@ -537,6 +537,7 @@ class Area:
         self.row_rects = []
         self.row_texts = []
         self.patch = None
+        self.xh = None          # how high the English small letters are (px): the Turkish ones as high on the TV
 
 
 class RegionTranslator:
@@ -809,9 +810,16 @@ class RegionTranslator:
         snap = (frame[sy:min(fh, rect[3] + m), sx:min(fw, rect[2] + m)].copy(), (sx, sy))
         row_rects = [(x0 + r["rect"][0], y0 + r["rect"][1], x0 + r["rect"][2], y0 + r["rect"][3]) for r in rows]
         row_texts = [" ".join(p for p in r["pieces"] if isinstance(p, str)).strip() for r in rows]
+        heights = []
+        for r in rows:
+            rbg = paint.background(crop, r["rect"])
+            xh = paint.x_height(crop, paint.tight(crop, r["rect"], rbg), rbg)
+            if xh:
+                heights.append(xh)
+        xh = float(statistics.median(heights)) if heights else None
         with self._lock:
             a.english, a.icons, a.rect, a.rows, a.tr = english, icons, rect, len(rows), self._cache.get(english)
-            a.snap, a.row_rects, a.row_texts, a.patch = snap, row_rects, row_texts, None
+            a.snap, a.row_rects, a.row_texts, a.patch, a.xh = snap, row_rects, row_texts, None, xh
         if a.tr is None:
             self._send()                # the old translation is gone at once
             self._todo.put((kind, english))
@@ -1332,7 +1340,7 @@ class RegionTranslator:
 
     # ---- TV ----
 
-    def _box(self, kind, rect, rows, tr, icons, w, h, pitch=None):
+    def _box(self, kind, rect, rows, tr, icons, w, h, pitch=None, xh=None):
         """The Turkish box for the TV with the area's own look: where (over the English, under / above it, or at a
         fixed place at the top / bottom of the screen), how big, which colours, with or without a box."""
         a = self.area(kind)
@@ -1374,7 +1382,11 @@ class RegionTranslator:
         # The TV takes the letters' size from the box height / rows; one reading's box can be a bit taller or
         # shorter (an icon, a cut row), so the size is corrected to the area's usual row distance.
         scale = float(a.get("size", 100)) / 100
-        if pitch:
+        if xh:
+            # the Turkish small letters as high as the English ones: the TV's letters (Roboto / Arial) have their
+            # small letters 0.53 of the size, and it takes the size as 0.72 x the box height / rows
+            scale *= (xh / 0.53) / (0.72 * max(1.0, bh / max(1, rows)))
+        elif pitch:
             scale *= pitch / max(1.0, bh / max(1, rows))
         return {"id": kind, "x": x0 / w, "y": y0 / h, "w": bw / w, "h": bh / h, "mw": mw / w, "mh": mh / h,
                 "lines": max(1, rows), "tr": tr, "icons": icons, "fg": a.get("fg", "#FFFFFF"),
@@ -1452,7 +1464,7 @@ class RegionTranslator:
                     boxes.append(paint.tv_box(kind, *a.patch, w, h))
                     continue
                 pitch = statistics.median(a.pitches) if a.pitches else None
-                boxes.append(self._box(kind, a.rect, a.rows, a.tr, a.icons, w, h, pitch))
+                boxes.append(self._box(kind, a.rect, a.rows, a.tr, a.icons, w, h, pitch, a.xh))
             phone_tr = self._phone_box["tr"] if self._phone_box is not None else ""
             if self._phone_box is not None:
                 boxes.extend(self._phone_box["boxes"])
