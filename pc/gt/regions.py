@@ -1361,7 +1361,8 @@ class RegionTranslator:
             pic = cv2.imdecode(np.frombuffer(base64.b64decode(png), np.uint8), cv2.IMREAD_UNCHANGED) if png else None
             if pic is not None and pic.ndim == 3 and pic.shape[2] == 4:
                 icons[n] = pic
-        card = {"blocks": [{"kind": "body", "text": en, "rows": rows}], "icons": icons}
+        # left_room: a message notification's sender picture stands left of its texts
+        card = {"blocks": [{"kind": "body", "text": en, "rows": rows}], "icons": icons, "left_room": 2.6}
         named = [a.row_rects[i] for i in sorted(keep)]
         if named:
             # the sender's name (and its picture beside it) belong to the card: a copy of the card has them too

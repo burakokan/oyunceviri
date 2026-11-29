@@ -371,6 +371,7 @@ def paint_card(frame, card, turkish, style=None, where="cover", bounds=None):
     inner = max(r[2] for r in rects)
     texts = []
     ends = []                   # where the painted parts reach (the card's copy must hold them)
+    erased = []                 # where the English that is translated stood
     for k, b in enumerate(blocks):
         tr = (turkish.get(b["text"]) or "").strip()
         if not tr or _key(tr) == _key(b["text"]):
@@ -433,6 +434,7 @@ def paint_card(frame, card, turkish, style=None, where="cover", bounds=None):
         # the English letters out (a little around them, so a slightly shifted TV picture shows none of them)
         e0, e1 = (tx0 - 1 if b.get("icon") else max(cx0, tx0 - pad)), min(cx1, tx1 + pad)
         f0, f1 = max(cy0, ty0 - pad), min(cy1, ty1 + pad)
+        erased.append((e0, f0, e1, f1))
         chosen, alpha = style.fill(bg)
         # the English letters always out; the chosen colour laid over that at its opacity
         patch = paint.erase(frame, (e0, f0, e1, f1), bg)
@@ -460,73 +462,87 @@ def paint_card(frame, card, turkish, style=None, where="cover", bounds=None):
         big = style.font(size * s, weight)
         paint.draw_text(draw, x * s, y * s, lines, big, p * s, ink_, icons=icons, img=img,
                         stroke=style.stroke(fg, big.size))
-    cover = paint.shrink(img)
-    if where not in ("below", "above"):
-        return paint.cut(cx0, cy0, cover)
-    return _card_copy(frame, card, cover, (cx0, cy0), ends, lh, where, bounds)
+    if where in ("below", "above"):
+        got = _card_copy(frame, card, texts, erased, (cx0, cy0), ends, lh, where, bounds, style, icons)
+        if got is not None:
+            return got
+    return paint.cut(cx0, cy0, paint.shrink(img))
 
 
-def _card_copy(frame, card, cover, origin, ends, lh, where, bounds=None):
-    """A Turkish copy of the whole card (the game's card with the Turkish painted on it), under or over the English
-    card -> (x, y, BGRA). The copy has the card's rounded corners; where there is no room, it goes to the other side."""
+def _card_copy(frame, card, texts, erased, origin, ends, lh, where, bounds=None, style=None, icons=None):
+    """A Turkish copy of the card, under or over the English card -> (x, y, BGRA). Not a cut-out of the picture (the
+    map under a see-through card would show twice): a clean card in the card's colour, a little see-through like the
+    game's, with only the card's own drawings taken over (its title, numbers, icons, a sender's picture: whatever stands
+    out clearly from the card's colour) and the Turkish written where the English is. Rounded corners; where there is
+    no room, it goes to the other side."""
+    style = style or paint.Style()
     h, w = frame.shape[:2]
     cx0, cy0 = origin
-    rects = [r for b in card["blocks"] for r in b["rows"]] + ([card["title"]] if card.get("title") else [])
+    rows = [r for b in card["blocks"] for r in b["rows"]]
+    rects = rows + ([card["title"]] if card.get("title") else [])
     pad = 0.45 * lh
     x0 = min([r[0] for r in rects] + [e[0] for e in ends]) - pad
     y0 = min([r[1] for r in rects] + [e[1] for e in ends]) - pad
     x1 = max([r[2] for r in rects] + [e[2] for e in ends]) + pad
     y1 = max([r[3] for r in rects] + [e[3] for e in ends]) + pad
-    # the card's own edges: its plain colour spread from beside the first text (a message notification's card
-    # holds the sender's picture and name too); a see-through card (the map's) stops it early, the texts' box stays
-    first = card["blocks"][0]["rows"][0]
-    bg = paint.background(frame, first, pad=3)
-    t = paint.tight(frame, first, bg)
-    reach = paint.room(frame, t, bg)
-    seed = (max(0, t[0] - 3), (t[1] + t[3]) // 2)
-    flood = np.zeros((h + 2, w + 2), np.uint8)
-    soft = cv2.GaussianBlur(frame, (3, 3), 0)
-    cv2.floodFill(soft.copy(), flood, seed, (0, 0, 0), (6, 6, 6), (6, 6, 6),
-                  4 | cv2.FLOODFILL_MASK_ONLY | (255 << 8))
-    ys, xs = np.nonzero(flood[1:-1, 1:-1])
-    if len(xs):
-        reach = (min(reach[0], xs.min()), min(reach[1], ys.min()), max(reach[2], xs.max() + 1),
-                 max(reach[3], ys.max() + 1))
-    # a card as dark as the scene behind it lets the colour run on: not further than a card's margins (the sender's
-    # picture on the left)
-    reach = (max(reach[0], x0 - 2.4 * lh), max(reach[1], y0 - 0.4 * lh), min(reach[2], x1 + 0.8 * lh),
-             min(reach[3], y1 + 0.4 * lh))
-    x0, y0, x1, y1 = (int(round(v)) for v in (min(x0, reach[0]), min(y0, reach[1]), max(x1, reach[2]),
-                                               max(y1, reach[3])))
+    # the card itself: the patch of the card's colour around its texts (the holes of its letters, icons and a
+    # sender's picture closed), looked for a little around the texts; not the map or scene beside it
+    card_bg = np.median([paint.background(frame, r, pad=3) for r in rows], axis=0).astype(np.float32)
+    # (dark water on the map is near the card's colour: the patch may not run further than a card's margins;
+    # card["left_room"]: more on the left, where a notification has its sender's picture)
+    wx0, wy0 = max(0, int(x0 - card.get("left_room", 0.9) * lh)), max(0, int(y0 - 0.6 * lh))
+    wx1, wy1 = min(w, int(x1 + 0.9 * lh)), min(h, int(y1 + 0.6 * lh))
+    near = (np.abs(frame[wy0:wy1, wx0:wx1].astype(np.float32) - card_bg).max(axis=2) < 30).astype(np.uint8)
+    k = max(3, int(0.6 * lh)) | 1
+    near = cv2.morphologyEx(near, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(near, 4)
+    fx, fy = int((rows[0][0] + rows[0][2]) / 2) - wx0, int((rows[0][1] + rows[0][3]) / 2) - wy0
+    fx, fy = min(max(fx, 0), near.shape[1] - 1), min(max(fy, 0), near.shape[0] - 1)
+    lab = labels[fy, fx]
+    if lab > 0:
+        bx, by, bw, bh = stats[lab, :4]
+        x0, y0 = min(x0, wx0 + bx), min(y0, wy0 + by)
+        x1, y1 = max(x1, wx0 + bx + bw), max(y1, wy0 + by + bh)
+    x0, y0, x1, y1 = (int(round(v)) for v in (x0, y0, x1, y1))
     x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
-    copy = np.dstack([frame[y0:y1, x0:x1], np.full((y1 - y0, x1 - x0), 255, np.uint8)])
-    # the Turkish painted over the copy
-    ch, cw = cover.shape[:2]
-    a0, b0 = max(x0, cx0), max(y0, cy0)
-    a1, b1 = min(x1, cx0 + cw), min(y1, cy0 + ch)
-    if a1 > a0 and b1 > b0:
-        top = cover[b0 - cy0:b1 - cy0, a0 - cx0:a1 - cx0].astype(np.float32)
-        al = top[..., 3:4] / 255
-        part = copy[b0 - y0:b1 - y0, a0 - x0:a1 - x0, :3].astype(np.float32)
-        copy[b0 - y0:b1 - y0, a0 - x0:a1 - x0, :3] = (top[..., :3] * al + part * (1 - al)).astype(np.uint8)
+    ch, cw = y1 - y0, x1 - x0
+    # the card's own drawings: what stands out clearly from its colour (not the faint map under it)
+    region = frame[y0:y1, x0:x1].astype(np.float32)
+    own = np.clip((np.abs(region - card_bg).max(axis=2) - 55) * 8, 0, 255)
+    for e0, f0, e1, f1 in erased:       # the English that is translated: left out
+        own[max(0, f0 - y0):max(0, f1 - y0), max(0, e0 - x0):max(0, e1 - x0)] = 0
+    k = own[..., None] / 255
+    copy = np.zeros((ch, cw, 4), np.uint8)
+    copy[..., :3] = np.clip(region * k + card_bg * (1 - k), 0, 255).astype(np.uint8)
+    copy[..., 3] = np.maximum(235, own).astype(np.uint8)        # a little see-through, like the game's card
     # rounded corners
     r = max(2, int(0.3 * lh))
-    mask = np.zeros(copy.shape[:2], np.uint8)
-    cv2.rectangle(mask, (r, 0), (copy.shape[1] - 1 - r, copy.shape[0] - 1), 255, -1)
-    cv2.rectangle(mask, (0, r), (copy.shape[1] - 1, copy.shape[0] - 1 - r), 255, -1)
-    for cx, cy in ((r, r), (copy.shape[1] - 1 - r, r), (r, copy.shape[0] - 1 - r),
-                   (copy.shape[1] - 1 - r, copy.shape[0] - 1 - r)):
+    mask = np.zeros((ch, cw), np.uint8)
+    cv2.rectangle(mask, (r, 0), (cw - 1 - r, ch - 1), 255, -1)
+    cv2.rectangle(mask, (0, r), (cw - 1, ch - 1 - r), 255, -1)
+    for cx, cy in ((r, r), (cw - 1 - r, r), (r, ch - 1 - r), (cw - 1 - r, ch - 1 - r)):
         cv2.circle(mask, (cx, cy), r, 255, -1, cv2.LINE_AA)
-    copy[..., 3] = mask
+    copy[..., 3] = (copy[..., 3].astype(np.float32) * mask / 255).astype(np.uint8)
+    # the Turkish written on it
+    s = paint.SUPER
+    img = paint.Image.fromarray(cv2.resize(cv2.cvtColor(copy, cv2.COLOR_BGRA2RGBA), (cw * s, ch * s),
+                                           interpolation=cv2.INTER_LINEAR))
+    draw = paint.ImageDraw.Draw(img)
+    for x, y, lines, size, weight, p, ink_, fg in texts:
+        big = style.font(size * s, weight)
+        paint.draw_text(draw, (x + cx0 - x0) * s, (y + cy0 - y0) * s, lines, big, p * s, ink_, icons=icons, img=img,
+                        stroke=style.stroke(fg, big.size))
+    copy = paint.shrink(img)
     gap = int(0.25 * lh)
-    ch = y1 - y0
     top, bottom = bounds if bounds is not None else (0, h)
     below, above = y1 + gap, y0 - gap - ch
     y = below if where == "below" else above
     if y + ch > bottom:
         y = above                       # no room under it: over it
     if y < top:
-        y = below if below + ch <= bottom else max(top, bottom - ch)
+        if below + ch > bottom:
+            return None                 # no room on either side: the Turkish goes over the English instead
+        y = below
     return x0, int(y), copy
 
 def _key(text):
