@@ -88,9 +88,9 @@ PRESETS = [
 DEFAULT_STYLE = {
     "textSize": 30, "font": "sans", "bold": True, "textColor": "#FFFFFF", "uppercase": False, "lineSpacing": 115,
     "letterSpacing": 0, "speakerShow": True, "speakerColors": True, "speakerColor": "#FFD54F",
-    "speakerOwnLine": False, "outline": 3,
-    "outlineColor": "#000000", "shadow": 6, "bgColor": "#000000", "bgOpacity": 55, "bgRadius": 12,
-    "bgPadding": 14, "position": "bottom", "offset": 6, "align": "center", "xOffset": 0, "maxWidth": 80,
+    "speakerOwnLine": False, "outline": 4,
+    "outlineColor": "#000000", "shadow": 4, "bgColor": "#000000", "bgOpacity": 0, "bgRadius": 12,
+    "bgPadding": 14, "position": "bottom", "offset": 26, "align": "center", "xOffset": 0, "maxWidth": 80,
     "showEnglish": False,
     "englishSize": 60, "englishColor": "#B0BEC5", "englishAbove": False, "lingerMs": 400, "fadeMs": 120,
     "stackPrevious": False, "prevHoldMs": 2500, "readBaseMs": 1500, "readPerCharMs": 50, "readMaxMs": 5000,

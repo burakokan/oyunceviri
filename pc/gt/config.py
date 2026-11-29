@@ -190,7 +190,16 @@ _RESETS = {
         ("regions", "phone", "size"), ("mt", "fallback")],
 }
 # The owner's TV look (the TV app's Style: text size, font, colours, outline, box, place, timing)
-OWNER_TV_STYLE = {}
+OWNER_TV_STYLE = {
+    "textSize": 30, "font": "sans", "bold": True, "textColor": "#FFFFFF", "uppercase": False, "lineSpacing": 115,
+    "letterSpacing": 0, "speakerShow": True, "speakerColors": True, "speakerColor": "#FFD54F",
+    "speakerOwnLine": False, "outline": 4, "outlineColor": "#000000", "shadow": 4, "bgColor": "#000000",
+    "bgOpacity": 0, "bgRadius": 12, "bgPadding": 14, "position": "bottom", "offset": 26, "align": "center",
+    "xOffset": 0, "maxWidth": 80, "showEnglish": False, "englishSize": 60, "englishColor": "#B0BEC5",
+    "englishAbove": False, "lingerMs": 400, "fadeMs": 120, "stackPrevious": False, "prevHoldMs": 2500,
+    "readBaseMs": 1500, "readPerCharMs": 50, "readMaxMs": 5000, "provisional": True, "autoShrink": False,
+    "prevSmaller": False, "maxLines": 4,
+}
 # Given once with a revision: the TV look goes to the TV when it next connects (main_window: tv_style_pending)
 _PUSH = {3: lambda: {"tv_style_pending": dict(OWNER_TV_STYLE)} if OWNER_TV_STYLE else {}}
 
