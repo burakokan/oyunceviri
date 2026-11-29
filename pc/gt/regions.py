@@ -1177,6 +1177,16 @@ class RegionTranslator:
         turkish = {m["text"]: self._cache.get("phone:" + m["text"], m["text"]) for m in messages}
         st["known"] = (st["known"] + [m["text"] for m in messages if m["text"] not in st["known"]])[-200:]
         st.update(english=english, title=title, messages=messages)
+        # What reads the same in Turkish (a caller's name on the call screen, "Raul"; a contact in the list) is not
+        # shown again beside the phone: nothing left -> nothing on the TV
+        messages = [m for m in messages if normalize(TOKEN.sub(" ", m["text"]))
+                    != normalize(TOKEN.sub(" ", turkish[m["text"]]))]
+        if not messages:
+            st["layer"] = None
+            self.last["gta_phone"] = {"en": english, "tr": "", "via": "çeviri yok (aynı)"}
+            self._phone_show({"tr": "", "title": title, "messages": [], "turkish": turkish, "pictures": pictures,
+                              "boxes": [], "layer": None})
+            return
         text = phone.panel_text(title, messages, turkish)
         self.last["gta_phone"] = {"en": english, "tr": text, "via": " + ".join(sorted(via)) or "önbellek"}
         view = {"tr": text, "title": title, "messages": messages, "turkish": turkish, "pictures": pictures}
@@ -1296,8 +1306,8 @@ class RegionTranslator:
         place = look.get("place", "bubbles")
         if place == "on" and not self.pictures_ok():
             place = "bubbles"               # a TV app that draws no pictures: the messages beside the phone
-        if place == "subtitle":
-            return dict(view, boxes=[])     # the messages went to the subtitles
+        if place == "subtitle" or not (view.get("messages") or view.get("tr") or view.get("layer") is not None):
+            return dict(view, boxes=[])     # the messages went to the subtitles / nothing to show
         if place == "on":
             got = paint.warp(view["layer"], corners, w, h) if view.get("layer") is not None else None
             return dict(view, boxes=[paint.tv_box("gta_phone", *got, w, h)] if got else [])
