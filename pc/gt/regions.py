@@ -608,6 +608,9 @@ class RegionTranslator:
         self._phone_box = None
         self._phone_reader = None
         self._lined = deque(maxlen=300)     # phone messages already shown as subtitle lines
+        # the watcher: what the TV got for the phone / notification / hint boxes, with the PS5's picture (logs/izleme)
+        from .watch import Watcher
+        self.watch = Watcher(cfg, rp)
         threading.Thread(target=self._loop, daemon=True).start()
         threading.Thread(target=self._translate_loop, daemon=True).start()
         threading.Thread(target=self._phone_loop, daemon=True).start()
@@ -1080,6 +1083,8 @@ class RegionTranslator:
             # (a subtitle line has no pictures: emoji / icons left out)
             self.engine.show_extra(speaker, phone.plain(m["text"]), phone.plain(turkish.get(m["text"]) or m["text"]),
                                    "Telefon")
+            if getattr(self, "watch", None) is not None:
+                self.watch.line("gta_phone", speaker, m["text"], turkish.get(m["text"]) or m["text"])
 
     def _phone_show(self, view):
         """What the TV shows for the phone now (None: nothing)."""
@@ -1452,6 +1457,8 @@ class RegionTranslator:
             speaker, en_lines, tr_lines = first, en_lines[1:], tr_lines[1:]
         self.engine.show_extra(speaker, " ".join(" ".join(en_lines).split()), " ".join(" ".join(tr_lines).split()),
                                KINDS[kind]["label"])
+        if getattr(self, "watch", None) is not None:
+            self.watch.line(kind, speaker, english, tr)
 
     # ---- TV ----
 
@@ -1614,6 +1621,7 @@ class RegionTranslator:
             return
         self._sent = key
         self.server.send({"type": "regions", "boxes": boxes})
+        self._watch_sent(boxes, phone_tr)
         phone_logged = False
         for b in boxes:
             if b["id"] == "gta_map":
@@ -1638,8 +1646,30 @@ class RegionTranslator:
                       box=[round(b[k], 4) for k in ("x", "y", "w", "h")],
                       pitch=round(statistics.median(a.pitches), 1) if a.pitches else None)
 
+    def _watch_sent(self, boxes, phone_tr):
+        watch = getattr(self, "watch", None)
+        if watch is None:
+            return
+        info, snaps = {}, {}
+        for kind, a in self._areas.items():
+            if a.english:
+                info[kind] = {"en": a.english, "tr": a.tr or "", "via": (self.last.get(kind) or {}).get("via", "")}
+                if a.snap is not None:
+                    snaps[kind] = a.snap
+        if self._phone_box is not None:
+            info["gta_phone"] = {"en": self._phone.get("english", ""), "tr": phone_tr,
+                                 "via": (self.last.get("gta_phone") or {}).get("via", "")}
+            if self._phone.get("corners") is not None:
+                info["gta_phone"]["corners"] = np.round(np.asarray(self._phone["corners"], float), 1).tolist()
+        try:
+            watch.sent(boxes, info, snaps)
+        except Exception:  # noqa: BLE001 - the watcher never stops the TV
+            pass
+
     def _log(self, kind, **info):
         """With the debug log on: what the areas showed / skipped, in logs/regions-<day>.jsonl."""
+        if info.get("skip") and getattr(self, "watch", None) is not None:
+            self.watch.skipped(kind, info["skip"], info.get("en", ""))
         if not self.cfg.get("debug_log", True):
             return
         try:

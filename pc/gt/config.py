@@ -42,6 +42,7 @@ DEFAULTS = {
     "uncensored": True,
     # Write logs/session-*.jsonl and an image of the subtitle area for every line
     "debug_log": True,
+    "watch": True,              # the watcher: TV pictures of the phone / notification / hint boxes with the PS5 frame (logs/izleme)
     "ws_port": 8765,
     "translator": {
         # or "models/quickmt-en-tr": ~2.5x faster (15 vs 38 ms) but more literal
