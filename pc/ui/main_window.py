@@ -155,6 +155,9 @@ class MainWindow(QMainWindow):
         self.bridge.status.connect(self.on_status)
         self.bridge.clients.connect(self.on_clients)
         self.bridge.tv_style.connect(self._keep_tv_style)
+        for c in self.server.snapshot():
+            if c.get("style"):
+                self._keep_tv_style(c["style"])
         self.bridge.rp_status.connect(self.on_rp_status)
         self.bridge.tv_progress.connect(self._tv_progress)
         self.bridge.tv_found.connect(self._tv_found)
@@ -542,6 +545,9 @@ class MainWindow(QMainWindow):
 
     def on_clients(self, clients):
         self.tv_clients = clients
+        for c in clients:
+            if c.get("style"):
+                self._keep_tv_style(c["style"])     # (the TV says it in its hello, maybe before the window was up)
         self._check_tv_apps(clients)
         if clients:
             self.side_tv.set_state(theme.GREEN, f"TV bağlı · {clients[0]['ip']}")
