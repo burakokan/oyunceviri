@@ -183,6 +183,56 @@ def box_shape(kind, english):
     return ""
 
 
+def is_bubble(rects):
+    """GTA 6's message bubble (a text from a contact): the sender's photo and name over the message, the name starting
+    right of where the message starts (a notification: the photo left of both, name and message one under the
+    other)."""
+    if len(rects) < 2:
+        return False
+    first = min(rects, key=lambda r: r[1])
+    lh = statistics.median(r[3] - r[1] for r in rects)
+    return first[0] - min(r[0] for r in rects if r is not first) > 0.8 * lh
+
+
+def photo_area(rects):
+    """Where a message card's sender photo is looked for (x0, y0, x1, y1) and the rows' height: left of its first line
+    (the sender's name); a notification's photo reaches down beside the message too."""
+    first = min(rects, key=lambda r: r[1])
+    lh = statistics.median(r[3] - r[1] for r in rects)
+    x0, y0, _, y1 = first
+    if is_bubble(rects):
+        return (x0 - 2.4 * lh, y0 - 0.8 * lh, x0 - 2, y1 + 0.8 * lh), lh
+    return (x0 - 3.2 * lh, y0 - 0.8 * lh, x0 - 2, y0 + 2.6 * lh), lh
+
+
+def list_like(rects):
+    """A menu's list (a garage's cars, a shop's items): three or more lines far apart, not a hint box's wrapped
+    sentences (their lines close under each other)."""
+    if len(rects) < 3:
+        return False
+    rects = sorted(rects, key=lambda r: r[1])
+    lh = statistics.median(r[3] - r[1] for r in rects)
+    return statistics.median(b[1] - a[1] for a, b in zip(rects, rects[1:])) > 1.45 * lh
+
+
+def main_block(rows):
+    """A hint box's own lines: the biggest group of lines close under each other. A sign further down ("FIRST AID")
+    is not part of it: its row comes back with "ok": False (it was translated with the hint and its Turkish box was
+    put under the sign)."""
+    ok = [r for r in rows if r.get("ok", True)]
+    if len(ok) < 2:
+        return rows
+    lh = statistics.median(r["rect"][3] - r["rect"][1] for r in ok)
+    groups = [[ok[0]]]
+    for prev, r in zip(ok, ok[1:]):
+        if r["rect"][1] - prev["rect"][1] > 1.45 * lh:
+            groups.append([])
+        groups[-1].append(r)
+    best = max(groups, key=len)             # the top one of the biggest
+    keep = {id(r) for r in best}
+    return [r if not r.get("ok", True) or id(r) in keep else dict(r, ok=False, why="ayrı yazı") for r in rows]
+
+
 def area_cfg(cfg, kind):
     """The settings of an area with every key present (older config files lack the newer ones)."""
     from .config import DEFAULTS
@@ -575,6 +625,7 @@ class Area:
         self.row_rects = []
         self.row_texts = []
         self.patch = None
+        self.moved_by = (0, 0)  # how far the text moved since its snapshot (a card sliding in, pushed up)
         self.xh = None          # how high the English small letters are (px): the Turkish ones as high on the TV
         self.news = deque()     # when new texts were read (BUSY_*)
         self.busy_until = 0.0
@@ -807,15 +858,16 @@ class RegionTranslator:
         if self._reader is None:
             self._reader = AreaReader()
         rows = self._reader.read(crop, self.area(kind))
+        listed = KINDS[kind]["paragraph"] and list_like([r["rect"] for r in rows if r.get("ok", True)])
+        if KINDS[kind]["paragraph"] and not listed:
+            rows = main_block(rows)
         english, icons, _ = compose(rows, KINDS[kind]["paragraph"])
         if kind == "phone" and english:
             # a message notification: the sender's picture left of its texts, in front of the first line (the sender)
             ok_rows = [r for r in rows if r.get("ok", True)]
             if ok_rows:
-                fx0 = min(r["rect"][0] for r in ok_rows)
-                fy0 = min(r["rect"][1] for r in ok_rows)
-                lh = statistics.median(r["rect"][3] - r["rect"][1] for r in ok_rows)
-                pic = phone._blob(crop, (fx0 - 3.2 * lh, fy0 - 0.8 * lh, fx0 - 2, fy0 + 2.6 * lh), 0.9 * lh, 3.4 * lh)
+                where, lh = photo_area([r["rect"] for r in ok_rows])
+                pic = phone._blob(crop, where, 0.9 * lh, 3.4 * lh)
                 if pic is not None:
                     n = str(max([int(k) for k in icons] + [0]) + 1)
                     icons[n] = phone.png_b64(pic)
@@ -823,6 +875,8 @@ class RegionTranslator:
         kept, skipped = keep_reading(self.area(kind), english, KINDS[kind]["paragraph"])
         if kept and box_shape(kind, kept):
             kept, skipped = "", box_shape(kind, kept)
+        elif kept and listed:
+            kept, skipped = "", "liste"
         self._note(kind, crop, rows, "" if kept else skipped)
         if skipped and english != a.skipped:
             a.skipped = english
@@ -837,6 +891,7 @@ class RegionTranslator:
         a.empty = 0
         if a.english and same_text(english, a.english):
             a.candidate = ""
+            self._follow(a, rows, origin)
             return
         if not same_text(english, a.candidate):
             a.candidate = english       # read it once more before translating (a box still fading in)
@@ -871,6 +926,7 @@ class RegionTranslator:
         with self._lock:
             a.english, a.icons, a.rect, a.rows, a.tr = english, icons, rect, len(rows), self._cache.get(english)
             a.snap, a.row_rects, a.row_texts, a.patch, a.xh = snap, row_rects, row_texts, None, xh
+            a.moved_by = (0, 0)
         if a.tr is None:
             self._send()                # the old translation is gone at once
             self._todo.put((kind, english))
@@ -880,6 +936,23 @@ class RegionTranslator:
             if self.area(kind).get("place") == "subtitle":
                 self._area_line(kind, english, a.tr)
             self._send()
+
+    def _follow(self, a, rows, origin):
+        """The shown text read again where it stands now: GTA 6's message bubble slides up as it comes, a card is
+        pushed up by a new one - the Turkish moves with it (a copy over the card's old place covered its name)."""
+        ok = [r for r in rows if r.get("ok", True)]
+        if not ok or len(ok) != len(a.row_rects):
+            return              # a line more or less this time: not a sure measure
+        x0, y0 = origin
+        mx, my = a.moved_by
+        dx = statistics.median(x0 + r["rect"][0] - (o[0] + mx) for r, o in zip(ok, a.row_rects))
+        dy = statistics.median(y0 + r["rect"][1] - (o[1] + my) for r, o in zip(ok, a.row_rects))
+        lh = statistics.median(r["rect"][3] - r["rect"][1] for r in ok)
+        if abs(dx) < 0.25 * lh and abs(dy) < 0.25 * lh:
+            return
+        with self._lock:
+            a.moved_by = (int(round(mx + dx)), int(round(my + dy)))
+        self._send()
 
     def _busy(self, kind, a, english, now):
         """A new text read twice: is the area's text changing all the time (BUSY_*)? Then nothing is shown."""
@@ -901,7 +974,7 @@ class RegionTranslator:
         if a.english:
             with self._lock:
                 a.english, a.tr, a.icons, a.rect, a.candidate = "", None, {}, None, ""
-                a.snap, a.patch = None, None
+                a.snap, a.patch, a.moved_by = None, None, (0, 0)
             self._send()
 
     def _hide_all(self):
@@ -1550,9 +1623,8 @@ class RegionTranslator:
                 en = re.sub(rf"⟦{n}(?:\|[^⟧]*)?⟧\s*", "", en).strip()
                 tr = re.sub(rf"⟦{n}(?:\|[^⟧]*)?⟧\s*", "", tr).strip()
             allr = [(x0 - sx, y0 - sy, x1 - sx, y1 - sy) for x0, y0, x1, y1 in a.row_rects]
-            fx0, fy0 = min(r[0] for r in allr), min(r[1] for r in allr)
-            lh = statistics.median(r[3] - r[1] for r in allr)
-            photo = phone.blob_box(snap, (fx0 - 3.2 * lh, fy0 - 0.8 * lh, fx0 - 2, fy0 + 2.6 * lh), 0.9 * lh, 3.4 * lh)
+            where, lh = photo_area(allr)
+            photo = phone.blob_box(snap, where, 0.9 * lh, 3.4 * lh)
         if not en or not tr:
             return None
         # the button icons ("⟦1⟧") drawn in the Turkish as they were in the English
@@ -1567,10 +1639,17 @@ class RegionTranslator:
         card = {"blocks": [{"kind": "body", "text": en, "rows": rows}], "icons": icons, "left_room": 2.6,
                 "plain": True, "pictures": [photo] if photo else []}
         fw = self._size[0]
-        if kind == "phone" and 0.79 * fw <= min(r[0] for r in a.row_rects) <= 0.86 * fw:
-            # GTA 6's message card stands from 77.7 % to 98.2 % of the width: the copy as wide, the Turkish written
-            # as wide as its English could go
+        if kind == "phone" and 0.775 * fw <= min(r[0] for r in a.row_rects) <= 0.86 * fw:
+            # GTA 6's message card and message bubble stand from 77.7 % to 98.2 % of the width: the copy as wide,
+            # the Turkish written as wide as its English could go
             card["edges"] = (0.777 * fw - sx, 0.982 * fw - sx)
+            if is_bubble(allr):
+                # a bubble's app icon at the right end of the name's line (BuckMe's)
+                first = min(allr, key=lambda r: r[1])
+                app = phone.blob_box(snap, (card["edges"][1] - 2.6 * lh, first[1] - 0.8 * lh, card["edges"][1],
+                                            first[3] + 0.8 * lh), 0.9 * lh, 3.4 * lh)
+                if app:
+                    card["pictures"].append(app)
         named = [a.row_rects[i] for i in sorted(keep)]
         if named:
             # the sender's name (and its picture beside it) belong to the card: a copy of the card has them too
@@ -1605,11 +1684,14 @@ class RegionTranslator:
                 place = self.area(kind).get("place")
                 if not (a.english and a.tr and a.rect) or place == "subtitle":
                     continue
+                mx, my = a.moved_by
                 if place == "game" and a.patch:
-                    boxes.append(paint.tv_box(kind, *a.patch, w, h))
+                    px, py, pic = a.patch
+                    boxes.append(paint.tv_box(kind, px + mx, py + my, pic, w, h))
                     continue
                 pitch = statistics.median(a.pitches) if a.pitches else None
-                boxes.append(self._box(kind, a.rect, a.rows, a.tr, a.icons, w, h, pitch, a.xh))
+                rect = (a.rect[0] + mx, a.rect[1] + my, a.rect[2] + mx, a.rect[3] + my)
+                boxes.append(self._box(kind, rect, a.rows, a.tr, a.icons, w, h, pitch, a.xh))
             phone_tr = self._phone_box["tr"] if self._phone_box is not None else ""
             if self._phone_box is not None:
                 boxes.extend(self._phone_box["boxes"])

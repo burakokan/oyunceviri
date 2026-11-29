@@ -105,7 +105,7 @@ DEFAULTS = {
                  # Turkish text takes more lines)
                  "place": "below", "offset": 8, "align": "left", "size": 100, "fg": "#FFFFFF", "bg": "#10151C",
                  "opacity": 92, "keep_lines": False, "game": {"position": "above"}},
-        "phone": {"enabled": True, "roi": [0.7707, 0.7781, 0.2293, 0.2219], "filter": "plain", "text_min": 219,
+        "phone": {"enabled": True, "roi": [0.7707, 0.745, 0.2293, 0.255], "filter": "plain", "text_min": 219,
                   "bg_max": 80, "skip_menus": True, "ignore": ["STUDIO [0] SELECT [X] BACK"],
                   # the game's way: a Turkish copy of the card (the sender's picture and name too) over the English
                   # one, under it when there is no room over it

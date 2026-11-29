@@ -143,6 +143,8 @@ def short(text, n=90):
 
 def main():
     folder = Path(sys.argv[1]) if len(sys.argv) > 1 else max((ROOT / "logs" / "izleme").iterdir())
+    if not folder.exists():
+        folder = ROOT / "logs" / "izleme" / folder.name          # a session's name only
     events = [json.loads(ln) for ln in open(folder / "olaylar.jsonl", encoding="utf-8") if ln.strip()]
     try:
         cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))

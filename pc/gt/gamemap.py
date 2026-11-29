@@ -459,7 +459,15 @@ def paint_card(frame, card, turkish, style=None, where="cover", bounds=None, avo
             nxt = blocks[k + 1]["rows"][0][1] - 0.3 * lh if k + 1 < len(blocks) else cy1
             width = max(tx1 - tx0, room[2] - pad - tx0, inner - tx0)
             height = max(ty1 - ty0, min(room[3], nxt) - pad - ty0, 0.85 * len(rows) * pitch)
-            if grow:
+            if grow and card.get("plain") and xh:
+                # a message's copy: the Turkish small letters as high as the English ones (the game's letters are big
+                # for their lines' distance: written at that distance they came out a quarter smaller); the lines as
+                # far apart as the English ones or as the bigger letters need
+                size = xh / paint.X_EM * style.scale
+                fnt = style.font(size, "regular")
+                p = max(pitch * style.scale, 1.2 * size)
+                lines, fits = paint.wrap(tr, fnt, max(tx1 - tx0, inner - tx0), icons), True
+            elif grow:
                 # as wide as the English lines go (the copy keeps the card's width and grows taller)
                 fnt, lines, p, fits = paint.layout(tr, max(tx1 - tx0, inner - tx0), 10 ** 6, pitch * style.scale,
                                                   "regular", 1.0, style, icons)
@@ -554,7 +562,7 @@ def _card_copy(frame, card, texts, erased, origin, ends, lh, where, bounds=None,
         x0 = min(ux0 - 0.2 * lh, reach[0])
     x1 = max(ux1 + 0.2 * lh, reach[2])
     if card.get("edges"):
-        x0, x1 = card["edges"][0], max(x1, card["edges"][1])
+        x0, x1 = card["edges"]          # a card of a known size (a dark card on a dark scene: no edge to walk to)
     y0, y1 = uy0 - 0.7 * lh, uy1 + 0.5 * lh
     x0, y0, x1, y1 = (int(round(v)) for v in (x0, y0, x1, y1))
     x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)

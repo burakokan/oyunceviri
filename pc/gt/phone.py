@@ -396,18 +396,32 @@ def blob_box(img, area, lo, hi):
     if crop.size == 0:
         return None
     bg = np.median(crop.reshape(-1, 3), axis=0).astype(np.float32)
-    mask = (np.abs(crop.astype(np.float32) - bg).max(axis=2) > 40).astype(np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-    n, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    off = np.abs(crop.astype(np.float32) - bg).max(axis=2)
     best = None
-    for i in range(1, n):
-        bx, by, bw, bh, area_ = stats[i]
-        if lo <= bw <= hi and lo <= bh <= hi and 0.7 <= bw / max(1, bh) <= 1.4 and area_ >= 0.45 * bw * bh:
-            if best is None or bw * bh > best[2] * best[3]:
-                best = (bx, by, bw, bh)
+    # clearly off the card's colour; else a little (a light photo on a light message bubble: Wyman's)
+    for limit in (40, 22):
+        mask = cv2.morphologyEx((off > limit).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        n, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+        for i in range(1, n):
+            bx, by, bw, bh, area_ = stats[i]
+            if lo <= bw <= hi and lo <= bh <= hi and 0.7 <= bw / max(1, bh) <= 1.4 and area_ >= 0.45 * bw * bh:
+                if best is None or bw * bh > best[2] * best[3]:
+                    best = (bx, by, bw, bh)
+        if best is not None:
+            break
     if best is None:
         return None
     bx, by, bw, bh = best
+    ch, cw = crop.shape[:2]
+    if not 0.85 <= bw / max(1, bh) <= 1.18 or bx == 0 or by == 0 or bx + bw >= cw or by + bh >= ch:
+        # a round photo grown together with something behind a see-through card (a road's white line): the circle
+        grey = cv2.medianBlur(cv2.cvtColor(np.ascontiguousarray(crop[by:by + bh, bx:bx + bw]), cv2.COLOR_BGR2GRAY), 5)
+        found = cv2.HoughCircles(grey, cv2.HOUGH_GRADIENT, dp=1, minDist=max(bw, bh), param1=100, param2=20,
+                                 minRadius=max(2, int(0.4 * lo)), maxRadius=int(min(bw, bh) / 2 + 2))
+        if found is not None:
+            cx, cy, r = (float(v) for v in found[0][0])
+            bx, by = max(0, int(round(bx + cx - r))), max(0, int(round(by + cy - r)))
+            bw = bh = int(round(2 * r))
     return int(ox + bx), int(oy + by), int(bw), int(bh)
 
 
